@@ -302,6 +302,7 @@ impl AssetProvider for PolyPizzaProvider {
                 group: "glb".to_string(),
                 archive: None,
                 auth: Some("polypizza".to_string()),
+                referer: None,
             }],
         })
     }

@@ -292,7 +292,10 @@ export function updateLibraryView(ctx) {
 }
 
 function isPreviewableSummary(item) {
-  if (item.kind === 'texture') return IMAGE_EXTS.has(String(item.format || '').toLowerCase());
+  if (item.kind === 'texture') {
+    const fmt = String(item.format || '').toLowerCase();
+    return IMAGE_EXTS.has(fmt) || fmt === 'zip';
+  }
   const fmt = String(item.format || '').toLowerCase();
   if (MODEL_PREVIEW_EXTS.includes(fmt)) return true;
   // ambientCG 模型归档的 format 是质量包 id（如 sq_png），解压后包含 OBJ/MTL。
@@ -363,7 +366,17 @@ function previewModelBadge(detail) {
 function providerDisplayName(provider, ctxState) {
   const info = (ctxState?.providersData?.active || []).find((p) => p.id === provider);
   if (info?.name) return info.name;
-  const map = { polyhaven: 'Poly Haven', ambientcg: 'ambientCG', polypizza: 'Poly Pizza', sketchfab: 'Sketchfab' };
+  const map = {
+    polyhaven: 'Poly Haven',
+    ambientcg: 'ambientCG',
+    polypizza: 'Poly Pizza',
+    sketchfab: 'Sketchfab',
+    cgbookcase: 'CGBookcase',
+    texturecan: 'TextureCan',
+    sharetextures: 'ShareTextures',
+    kenney: 'Kenney',
+    smithsonian: 'Smithsonian 3D',
+  };
   return map[String(provider || '').toLowerCase()] || String(provider || '未知来源');
 }
 

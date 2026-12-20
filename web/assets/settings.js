@@ -294,7 +294,7 @@ function paintSettings(root, ctx) {
           <div><span>运行平台</span><strong>${esc(s.platform)} / ${esc(s.arch)}</strong></div>
           <div><span>主目录</span><code>${esc(s.home)}</code></div>
         </div>
-        <p class="about-note">${icon('info', 14)} 素材来自 Poly Haven、ambientCG、Poly Pizza 与 Sketchfab，请始终遵守各来源站点的许可条款、署名要求与下载频率限制。</p>
+        <p class="about-note">${icon('info', 14)} 素材来自 Poly Haven、ambientCG、Poly Pizza、Sketchfab、CGBookcase、TextureCan、ShareTextures、Kenney 与 Smithsonian 3D，请始终遵守各来源站点的许可条款、署名要求与下载频率限制。</p>
       </div>
     </div>
   </section>`;

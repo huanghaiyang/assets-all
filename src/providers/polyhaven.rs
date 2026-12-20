@@ -493,6 +493,7 @@ fn collect_entry_files(
             group: group.to_string(),
             archive: None,
             auth: None,
+            referer: None,
         });
     }
 
@@ -583,6 +584,7 @@ pub fn resolve_from_manifest(req: &ResolveRequest, manifest: &Value) -> Result<R
                     group: group.clone(),
                     archive: None,
                     auth: None,
+                    referer: None,
                 });
                 groups.push(group);
             }

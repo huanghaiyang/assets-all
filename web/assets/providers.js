@@ -142,7 +142,7 @@ export async function renderProviders(root, ctx) {
       </div>
       <h3>更多来源持续扩展中</h3>
       <div class="roadmap-meta">AssetProvider · 统一适配层</div>
-      <p>Poly Haven、ambientCG、Poly Pizza 与 Sketchfab 已全部接入。新增来源只需实现目录、文件清单与下载解析，即可自动复用 ZIP 解压、凭证注入、下载队列、本地资产库与预览。</p>
+      <p>Poly Haven、ambientCG、Poly Pizza、Sketchfab、CGBookcase、TextureCan、ShareTextures、Kenney 与 Smithsonian 3D 已接入。新增来源只需实现目录、文件清单与下载解析，即可自动复用 ZIP 解压、凭证注入、下载队列、本地资产库与预览。</p>
       <div class="roadmap-note">${icon('info', 14)}<span>支持公开 API、API Key / Token 授权、ZIP 包自动解压与按通道归档。</span></div>
     </div>`;
 

@@ -14,6 +14,7 @@ futures-util = "0.3"
 hex = "0.4"
 md-5 = "0.10"
 mime_guess = "2"
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "native-tls", "gzip"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 rust-embed = "8"

@@ -253,6 +253,21 @@ function providerMeta(provider) {
   if (id === 'sketchfab') {
     return { kicker: 'SKETCHFAB · DOWNLOADABLE 3D COMMUNITY', totalLabel: '精选模型', stat: 'glTF', statLabel: '标准模型包' };
   }
+  if (id === 'cgbookcase') {
+    return { kicker: 'CGBOOKCASE · CC0 PBR TEXTURE LIBRARY', totalLabel: 'CC0 贴图', stat: '6K', statLabel: '最高分辨率' };
+  }
+  if (id === 'texturecan') {
+    return { kicker: 'TEXTURECAN · FREE PBR TEXTURES', totalLabel: 'PBR 贴图', stat: '4K', statLabel: '最高分辨率' };
+  }
+  if (id === 'sharetextures') {
+    return { kicker: 'SHARETEXTURES · FREE PBR MATERIALS & MODELS', totalLabel: '免费资产', stat: '4K', statLabel: '贴图分辨率' };
+  }
+  if (id === 'kenney') {
+    return { kicker: 'KENNEY · GAME-READY CC0 3D ASSETS', totalLabel: '模型资源包', stat: 'CC0', statLabel: '免费商用' };
+  }
+  if (id === 'smithsonian') {
+    return { kicker: 'SMITHSONIAN · OPEN ACCESS 3D COLLECTION', totalLabel: '开放馆藏', stat: 'GLB', statLabel: '直接预览' };
+  }
   return { kicker: 'POLY HAVEN · CC0 OPEN ASSET LIBRARY', totalLabel: 'CC0 资产', stat: '16K', statLabel: '最高分辨率' };
 }
 
@@ -430,11 +445,16 @@ function renderCatalogBody(ctx) {
   if (kicker) kicker.innerHTML = `<span class="signal-dot"></span> ${esc(meta.kicker)}`;
   const heroTitle = document.getElementById('hero-title');
   if (heroTitle) {
-    const lines = cat.provider === 'polypizza'
-      ? ['把低模资产，', '锻造成你的本地素材库。']
-      : cat.provider === 'sketchfab'
-        ? ['把社区 3D 模型，', '锻造成你的本地素材库。']
-        : ['把开放版权资产，', '锻造成你的本地素材库。'];
+    const providerTitles = {
+      polypizza: ['把低模资产，', '锻造成你的本地素材库。'],
+      sketchfab: ['把社区 3D 模型，', '锻造成你的本地素材库。'],
+      cgbookcase: ['把 CC0 PBR 贴图，', '锻造成你的本地素材库。'],
+      texturecan: ['把免费 PBR 材质，', '锻造成你的本地素材库。'],
+      sharetextures: ['把免费材质与模型，', '锻造成你的本地素材库。'],
+      kenney: ['把游戏就绪模型，', '锻造成你的本地素材库。'],
+      smithsonian: ['把博物馆级藏品，', '锻造成你的本地素材库。'],
+    };
+    const lines = providerTitles[cat.provider] || ['把开放版权资产，', '锻造成你的本地素材库。'];
     heroTitle.innerHTML = `${esc(lines[0])}<br><em>${esc(lines[1])}</em>`;
   }
   const desc = document.getElementById('hero-desc');
@@ -817,11 +837,24 @@ function downloadPanelBody(col) {
     const sketchfabHint = col.format === 'usdz'
       ? 'USDZ 压缩包下载后自动解压并归档到本地库'
       : 'glTF ZIP 下载后自动解压并实时预览';
-    const modelHint = asset.provider === 'ambientcg'
-            ? 'ZIP 下载后自动解压，OBJ/MTL 与贴图可在本地库中预览'
-            : (asset.provider === 'polypizza'
-              ? 'GLB 单文件可直接在本地库中实时预览'
-              : (asset.provider === 'sketchfab' ? sketchfabHint : 'glTF 可直接在本地库中实时预览'));
+    let modelHint = 'glTF 可直接在本地库中实时预览';
+    if (asset.provider === 'ambientcg') {
+      modelHint = 'ZIP 下载后自动解压，OBJ/MTL 与贴图可在本地库中预览';
+    } else if (asset.provider === 'polypizza') {
+      modelHint = 'GLB 单文件可直接在本地库中实时预览';
+    } else if (asset.provider === 'sketchfab') {
+      modelHint = sketchfabHint;
+    } else if (asset.provider === 'kenney') {
+      modelHint = 'ZIP 内含 GLB / OBJ / FBX 与贴图，下载后自动解压并优先用 GLB 实时预览';
+    } else if (asset.provider === 'smithsonian') {
+      modelHint = col.format === 'glb'
+        ? 'GLB 单文件可直接在本地库中实时预览'
+        : (col.format === 'usdz' ? 'USDZ 单文件直接归档，可在系统 AR 查看器打开' : 'ZIP 下载后自动解压，glTF / OBJ 可在本地库中实时预览');
+    } else if (asset.provider === 'sharetextures') {
+      modelHint = res.id === 'source'
+        ? 'Blender / FBX 源文件直接用 DCC 软件打开（浏览器暂不支持实时预览）'
+        : '1K–4K 贴图包（ZIP）下载后自动解压并按通道归档';
+    }
           configFields += `
       <div class="field">
         <div class="field-label-row">
@@ -857,6 +890,10 @@ function downloadPanelBody(col) {
     hint = `本地已有 ${formatResolutionLabel(col.resolution)} ${(col.format || '').toUpperCase()} 版本；再次下载完成后会校验并原子替换旧文件。`;
   } else if (asset.provider === 'ambientcg') {
     hint = 'ambientCG 以 ZIP 包分发：下载完成后自动解压并按贴图通道归档，原始工程文件一并保留。';
+  } else if (asset.provider === 'sharetextures' && asset.kind === 'model' && col.resolution === 'source') {
+    hint = 'ShareTextures 源模型为 FBX / Blender 原始文件直链，下载后直接归档，可用 DCC 软件打开。';
+  } else if (['cgbookcase', 'texturecan', 'sharetextures'].includes(asset.provider)) {
+    hint = `${provider.name} 以 ZIP 整包分发：下载完成后自动解压并按贴图通道归档，保留全部可用贴图与说明文件。`;
   } else {
     hint = '支持断点续传与 MD5 校验，完成后自动生成封面、元数据并登记到本地资产库。';
   }
@@ -953,7 +990,11 @@ function initDrawerSelection(col) {
     return;
   }
   // Defaults: 4K, PNG, all channels checked (fall back gracefully when unavailable).
-  const preferred = resList.find((r) => r.id === '4k')
+  // 模型默认优先源文件，但 Smithsonian 的 source 是数百 MB 的完整精度扫描件，默认选 standard GLB。
+  const preferSource = col.asset.kind === 'model' && col.asset.provider !== 'smithsonian';
+  const preferred = (preferSource ? resList.find((r) => r.id === 'source') : null)
+    || (col.asset.provider === 'smithsonian' ? resList.find((r) => r.id === 'standard') : null)
+    || resList.find((r) => r.id === '4k')
     || resList.find((r) => r.id === '2k')
     || resList.find((r) => r.id === '1k')
     || resList[0];

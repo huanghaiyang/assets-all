@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS job_files (
     error TEXT,
     archive_json TEXT,
     auth_kind TEXT,
+    referer TEXT,
     PRIMARY KEY (job_id, rel_path),
     FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
 );
@@ -181,6 +182,7 @@ fn read_job_file(row: &Row<'_>) -> rusqlite::Result<JobFile> {
         error: row.get(6)?,
         archive,
         auth: row.get(8)?,
+        referer: row.get(9)?,
     })
 }
 
@@ -237,6 +239,7 @@ impl Db {
         // Lightweight migrations for databases created by earlier versions.
         ensure_column(&conn, "job_files", "archive_json", "TEXT")?;
         ensure_column(&conn, "job_files", "auth_kind", "TEXT")?;
+        ensure_column(&conn, "job_files", "referer", "TEXT")?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -280,7 +283,7 @@ impl Db {
         )?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO job_files (job_id, seq, rel_path, url, size, md5, group_name, status, error, archive_json, auth_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO job_files (job_id, seq, rel_path, url, size, md5, group_name, status, error, archive_json, auth_kind, referer) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
             for (seq, file) in job.files.iter().enumerate() {
                 let archive_json = file
@@ -299,6 +302,7 @@ impl Db {
                     file.error,
                     archive_json,
                     file.auth,
+                    file.referer,
                 ])?;
             }
         }
@@ -308,7 +312,7 @@ impl Db {
 
     fn load_job_files(&self, conn: &Connection, job_id: &str) -> Result<Vec<JobFile>> {
         let mut stmt = conn.prepare(
-            "SELECT rel_path, url, size, md5, group_name, status, error, archive_json, auth_kind FROM job_files WHERE job_id = ?1 ORDER BY seq ASC",
+            "SELECT rel_path, url, size, md5, group_name, status, error, archive_json, auth_kind, referer FROM job_files WHERE job_id = ?1 ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map(params![job_id], read_job_file)?;
         let mut files = Vec::new();

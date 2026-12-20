@@ -399,6 +399,9 @@ async fn download_one_file(
         for (name, value) in auth_headers {
             request = request.header(name.as_str(), value.as_str());
         }
+        if let Some(referer) = jf.referer.as_deref().filter(|v| !v.is_empty()) {
+            request = request.header(reqwest::header::REFERER, referer);
+        }
         if resume_from > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={resume_from}-"));
         }

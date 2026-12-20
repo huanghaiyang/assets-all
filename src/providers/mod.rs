@@ -1,13 +1,19 @@
 pub mod ambientcg;
+pub mod cgbookcase;
+pub mod kenney;
 pub mod polyhaven;
 pub mod polypizza;
+pub mod sharetextures;
 pub mod sketchfab;
+pub mod smithsonian;
+pub mod texturecan;
 
 use crate::models::*;
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// A source adapter. Adding a new website means implementing this trait and
 /// registering it in [`ProviderRegistry`]; catalog caching, the download
@@ -46,7 +52,17 @@ impl ProviderRegistry {
     pub fn list(&self) -> Vec<ProviderInfo> {
         // Curated display order in the UI: flagship source first, then the
         // other integrated sources in the order they were added.
-        const ORDER: &[&str] = &["polyhaven", "ambientcg", "polypizza", "sketchfab"];
+        const ORDER: &[&str] = &[
+            "polyhaven",
+            "ambientcg",
+            "polypizza",
+            "sketchfab",
+            "cgbookcase",
+            "texturecan",
+            "sharetextures",
+            "kenney",
+            "smithsonian",
+        ];
         let mut items: Vec<ProviderInfo> = self.providers.values().map(|p| p.info()).collect();
         items.sort_by_key(|info| {
             ORDER
@@ -161,6 +177,146 @@ pub fn filename_from_url(url: &str) -> Result<String> {
         bail!("文件名非法：{decoded}");
     }
     Ok(safe)
+}
+
+pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+pub fn decode_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '&' {
+            if let Some(rel) = chars[i..].iter().position(|c| *c == ';').filter(|p| *p <= 10) {
+                let entity: String = chars[i + 1..i + rel].iter().collect();
+                let replacement = match entity.as_str() {
+                    "amp" => Some("&".to_string()),
+                    "lt" => Some("<".to_string()),
+                    "gt" => Some(">".to_string()),
+                    "quot" => Some("\"".to_string()),
+                    "apos" | "#39" | "#039" => Some("'".to_string()),
+                    "nbsp" => Some(" ".to_string()),
+                    "rsquo" | "#8217" => Some("’".to_string()),
+                    "lsquo" | "#8216" => Some("‘".to_string()),
+                    "ldquo" | "#8220" => Some("“".to_string()),
+                    "rdquo" | "#8221" => Some("”".to_string()),
+                    "ndash" | "#8211" => Some("–".to_string()),
+                    "mdash" | "#8212" => Some("—".to_string()),
+                    "hellip" | "#8230" => Some("…".to_string()),
+                    other if other.starts_with("#x") || other.starts_with("#X") => u32::from_str_radix(&other[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                        .map(|c| c.to_string()),
+                    other if other.starts_with('#') => other[1..]
+                        .parse::<u32>()
+                        .ok()
+                        .and_then(char::from_u32)
+                        .map(|c| c.to_string()),
+                    _ => None,
+                };
+                if let Some(rep) = replacement {
+                    out.push_str(&rep);
+                    i += rel + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Remove HTML tags, decode common entities, and collapse whitespace.
+pub fn strip_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    decode_entities(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Best-effort Content-Length probe that aborts the body after response headers.
+pub async fn probe_content_length(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> u64 {
+    let mut req = client
+        .get(url)
+        .timeout(Duration::from_secs(15))
+        .header(reqwest::header::RANGE, "bytes=0-0");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let Ok(resp) = req.send().await else {
+        return 0;
+    };
+    if let Some(range) = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(total) = range.rsplit('/').next().and_then(|v| v.trim().parse::<u64>().ok()) {
+            if total > 0 {
+                return total;
+            }
+        }
+    }
+    resp.headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+pub fn texture_archive_plan() -> ArchivePlan {
+    ArchivePlan {
+        keep_extensions: [
+            "png", "jpg", "jpeg", "webp", "exr", "hdr", "tif", "tiff", "bmp", "psd", "txt",
+            "mtlx",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
+        keep_archive: false,
+        strip_components: 0,
+    }
+}
+
+pub fn model_archive_plan() -> ArchivePlan {
+    ArchivePlan {
+        keep_extensions: [
+            "glb", "gltf", "bin", "fbx", "obj", "mtl", "blend", "usdz", "usdc", "usda", "stl",
+            "ply", "dae", "3ds", "mdl", "png", "jpg", "jpeg", "webp", "tga", "tif", "tiff",
+            "bmp", "exr", "hdr", "txt", "mtlx",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
+        keep_archive: false,
+        strip_components: 0,
+    }
+}
+
+pub fn normalize_resolution_label(id: &str) -> String {
+    let trimmed = id.trim().trim_end_matches(['k', 'K']).trim();
+    if let Ok(n) = trimmed.parse::<u32>() {
+        return format!("{n}K");
+    }
+    id.to_string()
 }
 
 #[cfg(test)]

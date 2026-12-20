@@ -282,6 +282,7 @@ impl AssetProvider for SketchfabProvider {
                 group,
                 archive,
                 auth: None,
+                referer: None,
             }],
         })
     }

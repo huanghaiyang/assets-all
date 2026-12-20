@@ -15,9 +15,14 @@ use crate::migration::{
 };
 use crate::models::*;
 use crate::providers::ambientcg::AmbientCgProvider;
+use crate::providers::cgbookcase::CgBookcaseProvider;
+use crate::providers::kenney::KenneyProvider;
 use crate::providers::polyhaven::PolyHavenProvider;
 use crate::providers::polypizza::PolyPizzaProvider;
+use crate::providers::sharetextures::ShareTexturesProvider;
 use crate::providers::sketchfab::SketchfabProvider;
+use crate::providers::smithsonian::SmithsonianProvider;
+use crate::providers::texturecan::TextureCanProvider;
 use crate::providers::{sanitize_relative_path, ProviderRegistry};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -90,6 +95,11 @@ pub fn build_state(paths: Paths, config: AppConfig) -> anyhow::Result<AppState> 
         api_client.clone(),
         Arc::clone(&config),
     )));
+    registry.register(Arc::new(CgBookcaseProvider::new(api_client.clone())));
+    registry.register(Arc::new(TextureCanProvider::new(api_client.clone())));
+    registry.register(Arc::new(ShareTexturesProvider::new(api_client.clone())));
+    registry.register(Arc::new(KenneyProvider::new(api_client.clone())));
+    registry.register(Arc::new(SmithsonianProvider::new(api_client.clone())));
     let providers = Arc::new(registry);
 
     let catalogs = Arc::new(CatalogService::new(
@@ -530,6 +540,7 @@ async fn create_download_internal(
             error: None,
             archive: f.archive,
             auth: f.auth,
+            referer: f.referer,
         })
         .collect();
 

@@ -780,6 +780,7 @@ pub fn resolve_from_asset(req: &ResolveRequest, value: &Value) -> Result<Resolve
                     group: "package".to_string(),
                     archive,
                     auth: None,
+                    referer: None,
                 }],
             })
         }
@@ -839,6 +840,7 @@ pub fn resolve_from_asset(req: &ResolveRequest, value: &Value) -> Result<Resolve
                     group: group_id,
                     archive,
                     auth: None,
+                    referer: None,
                 }],
             })
         }

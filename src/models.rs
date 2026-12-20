@@ -161,6 +161,9 @@ pub struct ResolvedFile {
     /// Non-secret credential reference resolved at download time (e.g. "polypizza").
     #[serde(default)]
     pub auth: Option<String>,
+    /// Optional HTTP Referer header required by some CDN hotlink protections.
+    #[serde(default)]
+    pub referer: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -197,6 +200,8 @@ pub struct JobFile {
     pub archive: Option<ArchivePlan>,
     #[serde(default)]
     pub auth: Option<String>,
+    #[serde(default)]
+    pub referer: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

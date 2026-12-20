@@ -1,7 +1,7 @@
 # PolyForge · PBR 贴图与 3D 资产工坊
 
 > 本地优先（local-first）的多来源 PBR 贴图与 3D 模型采集、下载、归档与预览工作台。
-> **Rust + Axum + SQLite + Three.js**，单个可执行文件内嵌完整中文界面，已接入 **Poly Haven、ambientCG、Poly Pizza、Sketchfab** 四个来源。
+> **Rust + Axum + SQLite + Three.js**，单个可执行文件内嵌完整中文界面，已接入 **Poly Haven、ambientCG、Poly Pizza、Sketchfab、CGBookcase、TextureCan、ShareTextures、Kenney、Smithsonian 3D** 九个来源。
 
 PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断点续传或鉴权下载 → ZIP 自动解压 → MD5 校验 → 归档入库 → 本地实时预览」收拢到一条工具链里。所有数据、索引与素材都保存在本机；前端资源（包括 Three.js、OBJ/MTL 加载器）全部本地提供，不依赖任何 CDN。
 
@@ -16,7 +16,7 @@ PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断�
 | ![贴图预览](docs/screenshots/local-texture.png) | ![模型预览](docs/screenshots/local-model.png) |
 | **下载队列 · 实时进度** | **本地资产库** |
 | ![下载队列](docs/screenshots/downloads.png) | ![本地资产库](docs/screenshots/library.png) |
-| **来源站点 · 四个已接入 Provider** | **设置 · 数据迁移、存储维护与来源凭证** |
+| **来源站点 · 九个已接入 Provider** | **设置 · 数据迁移、存储维护与来源凭证** |
 | ![来源站点](docs/screenshots/providers.png) | ![设置](docs/screenshots/settings.png) |
 
 ---
@@ -29,29 +29,40 @@ PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断�
 | **ambientCG** | PBR 贴图 + 3D 模型 | 公开 API v3，无需密钥 | CC0 1.0 | 整包 ZIP 下载并自动解压；模型包含 OBJ/MTL、贴图与工程文件 |
 | **Poly Pizza** | 低模 3D 模型 | 免费 API Key（`x-auth-token`） | 逐模型 CC0 / CC-BY 3.0 | 单文件 GLB 下载，可直接本地实时预览 |
 | **Sketchfab** | 社区 3D 模型 | 目录公开；下载需 API Token | 逐模型 CC 许可 | glTF ZIP（自动解压并实时预览）或 USDZ 原始包 |
+| **CGBookcase** | PBR 贴图 | 公开，无需密钥 | CC0 1.0 | 通过 `/api/textures` 同步全量目录（582 张）；CDN ZIP（1K–8K，PNG 全通道），下载自动带 `Referer` 防盗链头 |
+| **TextureCan** | PBR 贴图 | 公开，无需密钥（需浏览器 UA） | CC0 1.0 | 分页抓取目录（650 张）；ZIP 整包（JPG / PNG 混合通道），自动解压归档 |
+| **ShareTextures** | PBR 贴图 + 3D 模型 | 公开，无需密钥 | CC0 1.0 | API 同步贴图 1,791 + 模型 387；贴图 ZIP 整包（PNG / JPG，1K–4K），模型提供 Blender / FBX 源文件直链与 1K–4K 贴图包 |
+| **Kenney** | 游戏 3D 资源包 | 公开，无需密钥 | CC0 1.0 | 3D 分类 4 页共 50 个资源包；详情页动态换取签名下载地址，ZIP 自动解压（GLB / OBJ / FBX + 贴图 + License） |
+| **Smithsonian 3D** | 博物馆 3D 模型 | 公开 API，无需密钥 | CC0 / Open Access | 3D API 分页聚合 366 个模型；standard 提供 GLB / glTF / OBJ / USDZ，source 为完整精度 OBJ / PLY 等大文件 |
 
-> 各站点目录数量会随时间变化。当前实测目录：Poly Haven 877 张贴图 / 522 个模型；ambientCG 2,265 张贴图（材质 / 贴花 / 图集 / 地形）/ 34 个模型；Sketchfab 120 个按点赞排序的可下载模型。Poly Pizza 目录与下载需要配置自己的 API Key。
+> 各站点目录数量会随时间变化。当前实测目录：Poly Haven 877 张贴图 / 522 个模型；ambientCG 2,265 张贴图 / 34 个模型；Sketchfab 120 个可下载模型；CGBookcase 582 张贴图；TextureCan 650 张贴图；ShareTextures 1,791 张贴图 / 387 个模型；Kenney 50 个 3D 资源包；Smithsonian 366 个模型。Poly Pizza 目录与下载需要配置自己的 API Key。
+> 另有 **3DTextures.me**（下载跳转 Google Drive，本机网络无法稳定访问）与 **Quaternius**（下载跳转 itch.io，本机连接被拒）暂未接入，待网络条件允许后可按同一 Provider 架构扩展。
 
 ---
 
 ## 功能特性
 
 ### 发现资源（多来源）
-- 发现页顶部以**来源标签页**切换 Poly Haven / ambientCG / Poly Pizza / Sketchfab，展示每个来源的许可、支持类型（贴图 / 模型）与凭证状态；需要凭证但未配置的来源会标注「待配置」并给出说明。
+- 发现页顶部以**来源标签页**切换九个来源（Poly Haven / ambientCG / Poly Pizza / Sketchfab / CGBookcase / TextureCan / ShareTextures / Kenney / Smithsonian 3D），展示每个来源的许可、支持类型（贴图 / 模型）与凭证状态；需要凭证但未配置的来源会标注「待配置」并给出说明。
 - **Poly Haven**：公开目录同步，支持关键词搜索、类型筛选、90 个本地化中文分类、热门 / 最新 / 名称排序。
 - **ambientCG**：通过公开 API v3 拉取材质、贴花、图集、地形贴图与 3D 模型目录（每页 250 条、最多 4 页并发、失败自动重试）；分类与标签已本地化为中文（如 材质 / 木材 / 石材 / 金属 / 瓷砖 / 沥青…）。
 - **Poly Pizza**：按 12 个分类拉取低模精选目录；未配置 API Key 时给出清晰的中文错误态与「前往设置填写」入口，缩略图由后端代理携带凭证加载。
 - **Sketchfab**：匿名调用公开搜索 API，按点赞数拉取可下载模型；目录浏览无需 Token，下载时才需要配置 Token。
+- **CGBookcase**：直接调用站点前端使用的 `/api/textures` 全量接口（当前 582 张，首屏 HTML 只有 50 张）；slug 与缩略图地址按站点前端规则生成，接口失败时回退 HTML 卡片解析。
+- **TextureCan**：分页抓取 `/category/New/{page}`（650 张），详情页解析 ZIP 直链；请求统一携带浏览器 UA 以通过站点安全策略。
+- **ShareTextures**：通过公开 API 分页抓取贴图 1,791 / 模型 387；详情页 `__NEXT_DATA__` 解析下载链接并优先直链。
+- **Kenney**：抓取 3D 分类 4 页 50 个资源包；下载时实时调用 `download-link/{hex}` 换取带时效签名 URL，不硬编码临时令牌。
+- **Smithsonian 3D**：通过公开 3D API 聚合 366 个模型（4 页 × 1000 行），按 `standard` / `source` 分组整理 GLB、glTF、OBJ、USDZ 等格式。
 - 目录缓存在内存与磁盘（`data/cache/catalog_<provider>_{textures,models}.json`），超过缓存时长自动刷新，也可在顶部「刷新目录」或设置页手动刷新当前 / 全部来源；来源暂不可用时回退到离线缓存并提示。
 - 卡片展示缩略图、类型、最高分辨率、本地是否已有、下载量 / 点赞 / 浏览量与作者；不同来源按各自字段展示，不伪造缺失数据。
 
 ### 精确配置下载
-- **PBR 贴图（Poly Haven / ambientCG）**：
+- **PBR 贴图（Poly Haven / ambientCG / CGBookcase / TextureCan / ShareTextures）**：
   - 选择分辨率（1K / 2K / 4K / 8K / 16K 等，按资产实际可用项）与文件格式（各来源实际提供的格式，如 JPG / PNG）；
   - 选择贴图通道（漫反射 Diffuse、OpenGL/DirectX 法线、粗糙度 Roughness、AO、Displacement、Metalness、ARM 打包等）；
-  - 打开资产详情时**默认选中 4K · PNG 并勾选全部可用通道**（若该资产缺少 4K 或 PNG 会按可用项自动回退）；ambientCG 以整包 ZIP 分发，因此勾选唯一可用项「完整贴图包 · 全部通道（ZIP）」。
+  - 打开资产详情时**默认选中 4K · PNG 并勾选全部可用通道**（若该资产缺少 4K 或 PNG 会按可用项自动回退）；ambientCG、CGBookcase、TextureCan、ShareTextures 以整包 ZIP 分发，因此勾选唯一可用项「完整贴图包 · 全部通道（ZIP）」。
   - 提供「推荐组合 / 全选」快捷操作，实时估算下载体积与文件数。
-- **3D 模型**：按来源展示模型格式与文件清单。Poly Haven 提供 glTF 2.0（推荐）/ FBX / Blender / USD；ambientCG 提供 `SQ / HQ / LQ × PNG / JPG` 组合的整包 ZIP；Poly Pizza 为单文件 GLB；Sketchfab 为 glTF（推荐）或 USDZ 原始下载包。
+- **3D 模型**：按来源展示模型格式与文件清单。Poly Haven 提供 glTF 2.0（推荐）/ FBX / Blender / USD；ambientCG 提供 `SQ / HQ / LQ × PNG / JPG` 组合的整包 ZIP；Poly Pizza 为单文件 GLB；Sketchfab 为 glTF（推荐）或 USDZ 原始下载包；ShareTextures 为 Blender / FBX 源文件与 1K–4K 贴图包；Kenney 为多格式资源 ZIP；Smithsonian 默认选中 `standard` 的 GLB（也可选 glTF / OBJ / USDZ，或完整精度 source 大文件）。
 - 实时估算下载体积与文件数，并提示本地已有同版本会走原子替换；提交前即可看到最终落盘目录，提交后任务进入后台队列。
 - 未配置凭证的来源（Poly Pizza / Sketchfab 下载）会在抽屉内显示黄色提示与「前往设置」按钮，不会静默失败。
 
@@ -59,9 +70,9 @@ PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断�
 - 持久化下载队列（SQLite），支持并发上限动态调整（界面 1–4，`config.json` 允许 1–6）。
 - 基于 HTTP **Range 断点续传**、失败自动重试、流式 **MD5** 校验、文件大小校验。
 - 实时进度、速度、当前文件、已完成文件数；支持取消、失败重试、清理已结束记录；应用重启时会把未完成任务安全标记为中断。
-- **安全 ZIP 解压**（ambientCG、Sketchfab glTF）：先下载到 `.part` 并校验 MD5，再在暂存目录内解压；拒绝 `..` / 绝对路径等 zip-slip 路径，过滤隐藏文件与 `__MACOSX`，按扩展名保留模型 / 贴图 / 工程文件，成功提交后删除临时压缩包。
+- **安全 ZIP 解压**（ambientCG、Sketchfab glTF、CGBookcase、TextureCan、ShareTextures、Kenney、Smithsonian ZIP）：先下载到 `.part` 并校验 MD5，再在暂存目录内解压；拒绝 `..` / 绝对路径等 zip-slip 路径，过滤隐藏文件与 `__MACOSX`，按扩展名保留模型 / 贴图 / 工程文件，成功提交后删除临时压缩包。
 - **归档通道自动识别**：按文件名推断贴图通道分组（`diffuse / nor_gl / nor_dx / ao / rough / metal / displacement / emissive / alpha / spec / bump / preview / gltf / obj / fbx / blend / usd / mtl / source`），本地库据此选择 PBR 预览贴图与文件标签。
-- **来源凭证注入**：Poly Pizza 的目录请求、缩略图代理与下载任务统一注入 `x-auth-token`；Sketchfab 在请求下载链接时使用 `Authorization: Token <token>`（由 API 返回临时下载地址，不落入日志）。
+- **来源凭证与请求头注入**：Poly Pizza 的目录请求、缩略图代理与下载任务统一注入 `x-auth-token`；Sketchfab 在请求下载链接时使用 `Authorization: Token <token>`（由 API 返回临时下载地址，不落入日志）；CGBookcase CDN 下载自动附带 `Referer: https://www.cgbookcase.com/` 防盗链头（SQLite `job_files.referer` 持久化，重启可恢复）。
 
 ### 原子归档与本地资产库
 - 下载完成后在 `library/.staging/` 完成校验与解压，再原子提交到正式目录，避免半成品污染资产库。
@@ -94,8 +105,8 @@ PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断�
 
 ### 来源站点与可扩展架构
 - 统一 `AssetProvider` trait 隔离不同来源，目录缓存、下载队列、SQLite 索引、本地预览与工作台页面全部与来源无关。
-- 「来源站点」页动态展示四个已接入 Provider 的状态徽章、许可、类型数、访问凭证、素材许可、能力清单与官网链接；下方保留统一采集管线五步流程、「更多来源持续扩展中」扩展卡与 `AssetProvider` 契约代码片段。
-- 侧边栏实时展示「4 个来源已接入 · N 个凭证就绪」。
+- 「来源站点」页动态展示九个已接入 Provider 的状态徽章、许可、类型数、访问凭证、素材许可、能力清单与官网链接；下方保留统一采集管线五步流程、「更多来源持续扩展中」扩展卡与 `AssetProvider` 契约代码片段。
+- 侧边栏实时展示「9 个来源已接入 · N 个凭证就绪」。
 - 新增来源只需实现一个 Provider 并注册到 `ProviderRegistry`，无需改动目录、下载、归档与预览层。
 
 ---
@@ -196,7 +207,12 @@ assets-all/
 │  │  ├─ polyhaven.rs             # Poly Haven 适配器
 │  │  ├─ ambientcg.rs             # ambientCG v3 适配器（分页并发、重试、ZIP 下载）
 │  │  ├─ polypizza.rs             # Poly Pizza v1.1 适配器（API Key、GLB 下载）
-│  │  └─ sketchfab.rs             # Sketchfab v3 适配器（公开目录、Token 换下载链接）
+│  │  ├─ sketchfab.rs             # Sketchfab v3 适配器（公开目录、Token 换下载链接）
+│  │  ├─ cgbookcase.rs            # CGBookcase 全量 API 目录、CDN ZIP（Referer 防盗链）
+│  │  ├─ texturecan.rs            # TextureCan 分页目录与 ZIP 整包
+│  │  ├─ sharetextures.rs         # ShareTextures 贴图 + 模型 API 与详情解析
+│  │  ├─ kenney.rs                # Kenney 3D 资源包与动态签名下载
+│  │  └─ smithsonian.rs           # Smithsonian 3D API 目录与标准/完整精度文件
 │  ├─ catalog.rs                  # 目录缓存、搜索、筛选、排序、分面统计、按来源刷新
 │  ├─ downloads.rs                # 下载队列、并发闸门、Range 续传、重试、MD5、ZIP 安全解压、归档
 │  ├─ library.rs                  # 本地库视图、文件列目录、封面与原始文件访问
@@ -247,7 +263,12 @@ assets-all/
 │       │                    │                  ├─ PolyHavenProvider │
 │       │                    │                  ├─ AmbientCgProvider │
 │       │                    │                  ├─ PolyPizzaProvider │
-│       │                    │                  └─ SketchfabProvider │
+│       │                    │                  ├─ SketchfabProvider  │
+│       │                    │                  ├─ CgBookcaseProvider │
+│       │                    │                  ├─ TextureCanProvider│
+│       │                    │                  ├─ ShareTexturesProvider
+│       │                    │                  ├─ KenneyProvider     │
+│       │                    │                  └─ SmithsonianProvider
 │       ▼                    ▼                                      │
 │  目录内存+磁盘缓存      DownloadManager                             │
 │                       （并发闸门 / 队列 / Range 续传 /             │
@@ -359,9 +380,10 @@ PATCH /api/settings
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:TEMP = "D:\sgames\assets-all\.tmp"; $env:TMP = $env:TEMP
 
-cargo test --lib        # 19 个单元测试：路径安全、日期解析、URL 文件名解析、Poly Haven 目录/下载解析、
+cargo test --lib        # 32 个单元测试：路径安全、日期解析、URL 文件名解析、Poly Haven 目录/下载解析、
                         # ambientCG 分辨率-格式-质量解析与 ZIP 下载解析、Poly Pizza 模型解析/slug、Sketchfab 搜索项解析、
-                        # 数据迁移：路径/冲突策略校验、迁移包导出导入与跳过/覆盖、凭证按需导出恢复、资产库在线迁移
+                        # CGBookcase 全量 API/HTML 目录、缩略图规则、workflow 文件名；TextureCan 目录/详情/下载；ShareTextures 相对与直链优先级；
+                        # Kenney 目录/详情；Smithsonian API 目录/文件清单；以及数据迁移导出导入、跳过/覆盖、凭证恢复与在线迁移
 cargo build --release
 ```
 
@@ -377,9 +399,17 @@ Get-ChildItem web\assets\*.js | ForEach-Object {
 - **ambientCG**：公开 API v3 真实全量目录刷新（约 17 秒，贴图 2,265 / 模型 34 / 合计 2,299）；`Concrete034` 文件清单返回 1K/2K/4K/8K/12K/16K 的 PNG/JPG 整包；`Wood066` 1K PNG ZIP 真实下载并解压 10 个文件，PBR 材质球按通道渲染正常；`3DApple001` 1K `SQ_PNG` ZIP 真实下载并解压 9 个文件（obj/mtl/blend/usdc/Color/NormalGL/NormalDX/AO/预览），OBJ/MTL 实时预览正常。
 - **Sketchfab**：公开搜索目录真实返回 120 条（首条 `Scifi Girl v.01`，likes 8,510、views 627,363，逐模型 CC 许可），文件清单正确列出 glTF 与 USDZ 体积；未配置 Token 时创建下载会返回清晰的中文错误，UI 显示凭证提示与设置入口。
 - **Poly Pizza**：无 API Key 时目录接口返回清晰中文错误，发现页展示「需要配置 Poly Pizza 凭证」错误态与操作按钮；凭证在设置页经 UI 保存 / 清除的读写与状态联动已验证。
+- **新增 5 个优先来源（目录 + 文件清单 + 真实下载 + 解压归档）**：
+  - **CGBookcase**：全量目录刷新成功（582 张，97 秒；API 响应较慢）；`birch-bark-01` 4K PNG ZIP（36.8 MB）下载、解压出 BaseColor / Normal / Roughness / AO / Height 5 张 PNG 与封面；`bark-19` 文件清单返回 4K/3K/2K/1K 体积；新式 workflow 文件名（如 `3dCubeTiles01_MR_4K.zip`）已按 `t` 参数保留并在单测覆盖。
+  - **TextureCan**：目录 650 张；`586` 1K ZIP（427 KB）真实下载解压出 color / normal(GL+DX) / roughness / ao / height / 预览 / 说明文件；`73` 文件清单返回 4K/2K/1K。
+  - **ShareTextures**：目录贴图 1,791 / 模型 387；`silver` 1K 贴图 ZIP（380 KB）真实下载并解压出 5 个通道文件；`barrel_1` 源模型 FBX（276 KB）直链下载归档；`velvet_2`、`wood-log-5` 文件清单返回完整分辨率（含相对 `dl/...` 与 http 直链优先级单测）。
+  - **Kenney**：3D 分类 50 个资源包；`road-block-kit` ZIP（7.7 MB）真实下载并解压 1,597 个文件（GLB / FBX / OBJ / 贴图 / License）；下载链接经动态签名接口换取。
+  - **Smithsonian 3D**：API 聚合 366 个模型；`Blue Crab` standard GLB（7.2 MB）真实下载归档；文件清单返回 standard（GLB / glTF / OBJ / USDZ）与 source OBJ（179 MB）。UI 对有多格式的模型默认选中 standard GLB，而非完整精度大文件；仅有完整精度的模型（如部分头骨 PLY）会回退到 source。
+  - 以上 6 项新增/取消测试均使用隔离主目录 `.tmp/e2e-home`，未污染正式本地资产库；真实文件落盘在 `library/<provider>/...` 并按来源分目录、含 `cover.*` 与 `polyforge.asset.json`。
+- **数据迁移**：
 - **数据迁移**：以本机真实资产库（4 项资产 / 27 个索引文件 / 27.6 MB）导出迁移包（ZIP 25.6 MB，含 `manifest.json`、`library-index.json`、`config.json` 与全部资产文件）；在隔离测试主目录导入 4 项成功、二次 `skip` 导入全部跳过、`overwrite` 导入替换并清理旧目录标记文件；带假凭证导出后清空凭证再 `apply_credentials=1` 导入恢复成功（测后已清除）；在线迁移资产库到新目录（35 个文件 / 28.3 MB），旧目录清理、`config.json` 的 `library_dir` 更新、迁移后原始文件读取正常；嵌套目录目标被拒绝、进行中任务返回冲突。浏览器验证：设置页迁移卡片渲染、确认弹窗、在线迁移结果、导入包选择 / 跳过与覆盖确认 / 结果明细、导出下载与状态提示全部通过。
-- **浏览器交互（本机 Chrome 无头 1440×1000 + CDP）**：多来源来源标签切换、ambientCG 贴图 / 模型抽屉默认 4K · PNG · 全通道勾选与 ZIP 提示、Sketchfab 抽屉（许可 / 点赞浏览 / glTF+USDZ / 缺 Token 提示）、Poly Pizza 缺 Key 错误态与来源提示、设置页凭证保存 / 清除、设置页数据迁移、来源站点页四卡片与扩展契约、本地资产库、ambientCG PBR 材质球、ambientCG OBJ/MTL 实时预览。
-- 前端 9 个 ES Module 语法检查全部通过。
+- **浏览器交互（本机 Chrome 无头 1440×1000 + CDP）**：九个来源标签切换；CGBookcase 默认 4K PNG 全通道勾选；TextureCan 默认 4K ZIP 全通道；ShareTextures 贴图默认 4K PNG 全通道、模型默认 source FBX；Kenney 默认原始资源包 ZIP；Smithsonian 多格式模型默认 standard GLB（7.23 MB）并列出 glTF / OBJ / USDZ；ambientCG / Sketchfab / Poly Pizza 既有交互、设置页数据迁移与来源页九卡片、本地资产库均正常。
+- 前端 ES Module（含 discover.js）语法检查全部通过。
 
 ### 验证范围说明
 - Poly Pizza 与 Sketchfab 的**真实带凭证目录 / 下载**需要各自的 API Key / Token；当前开发环境未持有真实凭证，因此这两站已验证到「公开可访问部分 + 文件清单 + 缺凭证错误与 UI 引导 + 解析与下载逻辑单元测试」，带凭证的完整下载请配置后使用，如遇字段差异请以实际返回为准。
@@ -388,7 +418,7 @@ Get-ChildItem web\assets\*.js | ForEach-Object {
 
 ## 注意事项与许可
 - **素材许可**：
-  - Poly Haven 与 ambientCG 素材采用 [CC0 1.0 公共领域许可](https://creativecommons.org/publicdomain/zero/1.0/)；
+  - Poly Haven、ambientCG、CGBookcase、TextureCan、ShareTextures、Kenney 素材采用 CC0 1.0；Smithsonian 3D 为 Open Access（通常为 CC0，具体以条目页为准）；
   - Poly Pizza 逐模型标注 CC0 或 CC-BY 3.0，CC-BY 模型使用时请保留作者署名；
   - Sketchfab 每个模型遵循各自的 CC 许可（如 CC Attribution、CC Attribution-NonCommercial-ShareAlike 等），请以模型页与本地元数据为准并保留署名。
   - 请始终遵守各来源站点的使用条款、署名要求与下载频率限制；PolyForge 不绕过任何登录、付费或权限校验。

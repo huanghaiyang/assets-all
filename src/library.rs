@@ -26,7 +26,7 @@ pub fn cover_url(local_id: &str, version: i64) -> String {
 
 pub fn asset_dir(paths: &Paths, record: &LocalAssetRecord) -> PathBuf {
     // Build segment by segment so Windows paths display with native separators.
-    let mut dir = paths.library_root.clone();
+    let mut dir = paths.library_root();
     for segment in record
         .dest_rel
         .split(['/', '\\'])

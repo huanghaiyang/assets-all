@@ -9,6 +9,10 @@ use crate::library::{
     asset_dir, content_type_for, detail_from_record, open_path_in_file_manager,
     summary_from_record,
 };
+use crate::migration::{
+    export_migration_package, import_migration_package, relocate_library, ConflictPolicy,
+    ImportOutcome, ImportResult,
+};
 use crate::models::*;
 use crate::providers::ambientcg::AmbientCgProvider;
 use crate::providers::polyhaven::PolyHavenProvider;
@@ -16,7 +20,7 @@ use crate::providers::polypizza::PolyPizzaProvider;
 use crate::providers::sketchfab::SketchfabProvider;
 use crate::providers::{sanitize_relative_path, ProviderRegistry};
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -27,6 +31,11 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio_util::io::ReaderStream;
+
+/// Upper bound for an uploaded migration package (32 GiB).
+const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -37,6 +46,9 @@ pub struct AppState {
     pub catalogs: Arc<CatalogService>,
     pub jobs: Arc<JobManager>,
     pub http: reqwest::Client,
+    /// Serializes library relocation, migration package import/export and new
+    /// download jobs so a migration never races with active downloads.
+    pub migration_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Build the shared application state: database, provider registry, HTTP clients,
@@ -102,6 +114,7 @@ pub fn build_state(paths: Paths, config: AppConfig) -> anyhow::Result<AppState> 
         catalogs,
         jobs,
         http: api_client,
+        migration_lock: Arc::new(tokio::sync::Mutex::new(())),
     })
 }
 
@@ -127,7 +140,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/library/{id}/open", post(open_library_folder))
         .route("/api/library/{id}/raw/{*path}", get(library_raw))
         .route("/api/settings", get(get_settings).patch(patch_settings))
+        .route("/api/migration/relocate", post(migrate_relocate))
+        .route("/api/migration/export", get(migrate_export))
+        .route("/api/migration/import", post(migrate_import))
         .route("/api/system/open", post(open_system_dir))
+        .layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES))
         .fallback(static_handler)
         .with_state(state)
 }
@@ -432,6 +449,7 @@ async fn create_download_internal(
     state: &AppState,
     req: CreateDownloadRequest,
 ) -> ApiResult<DownloadJob> {
+    let _migration_guard = state.migration_lock.lock().await;
     let provider_id = req.provider.trim();
     if provider_id.is_empty() {
         return Err(AppError::bad_request("来源不能为空"));
@@ -834,7 +852,7 @@ async fn delete_library_asset(
 
     let safe_dest = sanitize_relative_path(&record.dest_rel)
         .map_err(|_| AppError::internal("资产目录记录异常"))?;
-    let dir = state.paths.library_root.join(safe_dest);
+    let dir = state.paths.library_root().join(safe_dest);
     if dir.exists() {
         tokio::fs::remove_dir_all(&dir)
             .await
@@ -953,7 +971,7 @@ async fn export_library(State(state): State<AppState>) -> ApiResult<Response> {
         "generator": "PolyForge",
         "version": env!("CARGO_PKG_VERSION"),
         "exported_at": unix_now(),
-        "library_root": state.paths.library_root.display().to_string(),
+        "library_root": state.paths.library_root().display().to_string(),
         "asset_count": assets.len(),
         "assets": assets,
     });
@@ -972,6 +990,257 @@ async fn export_library(State(state): State<AppState>) -> ApiResult<Response> {
 }
 
 // ---------------------------------------------------------------------------
+// Data migration
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct RelocateRequest {
+    target_dir: String,
+}
+
+#[derive(Serialize)]
+struct RelocateResponse {
+    ok: bool,
+    result: crate::migration::RelocateResult,
+    settings: SettingsView,
+}
+
+async fn migrate_relocate(
+    State(state): State<AppState>,
+    Json(req): Json<RelocateRequest>,
+) -> ApiResult<Json<RelocateResponse>> {
+    let _guard = state.migration_lock.lock().await;
+    let active = state.db.count_active_jobs()?;
+    if active > 0 {
+        return Err(AppError::conflict(format!(
+            "有 {active} 个正在进行的下载任务，请等待完成或取消后再迁移资产库"
+        )));
+    }
+    let target = req.target_dir.trim().to_string();
+    if target.is_empty() {
+        return Err(AppError::bad_request("请填写目标目录"));
+    }
+    let paths = state.paths.clone();
+    let db = Arc::clone(&state.db);
+    let cfg = state.config.read().unwrap().clone();
+    let outcome = tokio::task::spawn_blocking(move || relocate_library(&paths, &db, &cfg, &target))
+        .await
+        .map_err(|err| AppError::internal(format!("迁移任务异常：{err}")))?
+        .map_err(|err| AppError::bad_request(format!("{err:#}")))?;
+    *state.config.write().unwrap() = outcome.config.clone();
+    Ok(Json(RelocateResponse {
+        ok: true,
+        result: outcome.result,
+        settings: build_settings_view(&state)?,
+    }))
+}
+
+#[derive(Deserialize, Default)]
+struct ExportPackageParams {
+    include_credentials: Option<String>,
+}
+
+fn query_flag(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1") | Some("true") | Some("yes") | Some("on")
+    )
+}
+
+async fn migrate_export(
+    State(state): State<AppState>,
+    Query(params): Query<ExportPackageParams>,
+) -> ApiResult<Response> {
+    let include_credentials = query_flag(params.include_credentials.as_deref());
+    let _guard = state.migration_lock.lock().await;
+    let active = state.db.count_active_jobs()?;
+    if active > 0 {
+        return Err(AppError::conflict(format!(
+            "有 {active} 个正在进行的下载任务，请等待完成或取消后再导出迁移包"
+        )));
+    }
+    let paths = state.paths.clone();
+    let db = Arc::clone(&state.db);
+    let cfg = state.config.read().unwrap().clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        export_migration_package(&paths, &db, &cfg, include_credentials)
+    })
+    .await
+    .map_err(|err| AppError::internal(format!("导出任务异常：{err}")))?
+    .map_err(|err| AppError::bad_request(format!("导出迁移包失败：{err:#}")))?;
+
+    let file = tokio::fs::File::open(&outcome.path)
+        .await
+        .map_err(|err| AppError::internal(format!("读取迁移包失败：{err}")))?;
+    let stream = ReaderStream::new(file);
+    let mut response = Response::new(Body::from_stream(stream));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&outcome.bytes.to_string())
+            .map_err(|err| AppError::internal(format!("生成响应头失败：{err}")))?,
+    );
+    let disposition = format!(
+        "attachment; filename=\"polyforge-migration.zip\"; filename*=UTF-8''{}",
+        urlencoding::encode(&outcome.filename)
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&disposition)
+            .map_err(|err| AppError::internal(format!("生成响应头失败：{err}")))?,
+    );
+    let extra_headers: [(&'static str, String); 6] = [
+        ("x-polyforge-export-filename", outcome.filename.clone()),
+        ("x-polyforge-asset-count", outcome.manifest.asset_count.to_string()),
+        ("x-polyforge-file-count", outcome.manifest.file_count.to_string()),
+        ("x-polyforge-total-bytes", outcome.manifest.total_bytes.to_string()),
+        ("x-polyforge-package-bytes", outcome.bytes.to_string()),
+        (
+            "x-polyforge-includes-credentials",
+            if outcome.manifest.includes_credentials { "1" } else { "0" }.to_string(),
+        ),
+    ];
+    for (name, value) in extra_headers {
+        let header_value = HeaderValue::from_str(&value)
+            .map_err(|err| AppError::internal(format!("生成响应头失败：{err}")))?;
+        headers.insert(name, header_value);
+    }
+    Ok(response)
+}
+
+async fn migrate_import(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> ApiResult<Json<serde_json::Value>> {
+    let _guard = state.migration_lock.lock().await;
+    let active = state.db.count_active_jobs()?;
+    if active > 0 {
+        return Err(AppError::conflict(format!(
+            "有 {active} 个正在进行的下载任务，请等待完成或取消后再导入迁移包"
+        )));
+    }
+
+    let tmp_dir = state.paths.migration_tmp_dir();
+    tokio::fs::create_dir_all(&tmp_dir).await?;
+    let upload_path = tmp_dir.join(format!("upload-{}.zip", uuid::Uuid::new_v4().simple()));
+
+    let outcome: ApiResult<ImportOutcome> = (async {
+        let mut conflict = ConflictPolicy::Skip;
+        let mut apply_credentials = false;
+        let mut file_seen = false;
+
+        while let Some(mut field) = multipart
+            .next_field()
+            .await
+            .map_err(|err| AppError::bad_request(format!("读取上传内容失败：{err}")))?
+        {
+            let name = field.name().unwrap_or("").to_string();
+            match name.as_str() {
+                "conflict" => {
+                    let text = field
+                        .text()
+                        .await
+                        .map_err(|err| AppError::bad_request(format!("读取冲突策略失败：{err}")))?;
+                    conflict = ConflictPolicy::parse(&text);
+                }
+                "apply_credentials" => {
+                    let text = field
+                        .text()
+                        .await
+                        .map_err(|err| AppError::bad_request(format!("读取凭证选项失败：{err}")))?;
+                    apply_credentials = query_flag(Some(&text));
+                }
+                "file" => {
+                    let file_name = field.file_name().unwrap_or("migration.zip").to_string();
+                    tracing::info!("接收迁移包上传：{file_name}");
+                    let mut out = tokio::fs::File::create(&upload_path)
+                        .await
+                        .map_err(|err| AppError::internal(format!("创建上传临时文件失败：{err}")))?;
+                    let mut total = 0usize;
+                    while let Some(chunk) = field
+                        .chunk()
+                        .await
+                        .map_err(|err| AppError::bad_request(format!("上传迁移包中断：{err}")))?
+                    {
+                        total = total.saturating_add(chunk.len());
+                        if total > MAX_IMPORT_BYTES {
+                            return Err(AppError::bad_request("迁移包体积超过 32 GiB 上限"));
+                        }
+                        out.write_all(&chunk)
+                            .await
+                            .map_err(|err| AppError::internal(format!("写入上传文件失败：{err}")))?;
+                    }
+                    out.flush()
+                        .await
+                        .map_err(|err| AppError::internal(format!("写入上传文件失败：{err}")))?;
+                    out.sync_all()
+                        .await
+                        .map_err(|err| AppError::internal(format!("写入上传文件失败：{err}")))?;
+                    file_seen = true;
+                }
+                _ => {
+                    while let Some(_chunk) = field
+                        .chunk()
+                        .await
+                        .map_err(|err| AppError::bad_request(format!("读取上传内容失败：{err}")))?
+                    {}
+                }
+            }
+        }
+
+        if !file_seen {
+            return Err(AppError::bad_request("请选择要导入的迁移包文件"));
+        }
+        let active_after = state.db.count_active_jobs()?;
+        if active_after > 0 {
+            return Err(AppError::conflict(format!(
+                "有 {active_after} 个正在进行的下载任务，请等待完成或取消后再导入迁移包"
+            )));
+        }
+
+        let paths = state.paths.clone();
+        let db = Arc::clone(&state.db);
+        let zip_path = upload_path.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            import_migration_package(&paths, &db, &zip_path, conflict, apply_credentials)
+        })
+        .await
+        .map_err(|err| AppError::internal(format!("导入任务异常：{err}")))?
+        .map_err(|err| AppError::bad_request(format!("导入迁移包失败：{err:#}")))?;
+
+        if let Some(creds) = &outcome.credentials {
+            let mut updated = state.config.read().unwrap().clone();
+            let mut changed = false;
+            if let Some(key) = creds.poly_pizza_api_key.as_ref() {
+                updated.poly_pizza_api_key = Some(key.clone());
+                changed = true;
+            }
+            if let Some(token) = creds.sketchfab_api_token.as_ref() {
+                updated.sketchfab_api_token = Some(token.clone());
+                changed = true;
+            }
+            if changed {
+                updated = updated.normalized();
+                save_config(&state.paths.config_path, &updated)?;
+                *state.config.write().unwrap() = updated;
+            }
+        }
+        Ok(outcome)
+    })
+    .await;
+
+    let _ = tokio::fs::remove_file(&upload_path).await;
+    let outcome = outcome?;
+    let result: ImportResult = outcome.result;
+    Ok(Json(json!({
+        "ok": true,
+        "result": result,
+        "settings": build_settings_view(&state)?,
+    })))
+}
+
+// ---------------------------------------------------------------------------
 // Settings / system
 // ---------------------------------------------------------------------------
 
@@ -983,8 +1252,13 @@ struct SettingsView {
     library_root: String,
     data_dir: String,
     cache_dir: String,
+    exports_dir: String,
+    migration_dir: String,
     db_path: String,
     config_path: String,
+    library_asset_count: usize,
+    library_file_count: usize,
+    library_bytes: u64,
     max_concurrent_downloads: usize,
     catalog_cache_hours: u64,
     platform: &'static str,
@@ -999,15 +1273,23 @@ struct SettingsView {
 fn build_settings_view(state: &AppState) -> ApiResult<SettingsView> {
     let cfg = state.config.read().unwrap().clone();
     let (cache_files, cache_bytes) = state.catalogs.cache_files_info();
+    let records = state.db.list_library_records()?;
+    let library_file_count: usize = records.iter().map(|r| r.file_count).sum();
+    let library_bytes: u64 = records.iter().map(|r| r.size_bytes).sum();
     Ok(SettingsView {
         app_name: "PolyForge",
         version: env!("CARGO_PKG_VERSION"),
         home: state.paths.home.display().to_string(),
-        library_root: state.paths.library_root.display().to_string(),
+        library_root: state.paths.library_root().display().to_string(),
         data_dir: state.paths.data_dir.display().to_string(),
         cache_dir: state.paths.cache_dir.display().to_string(),
+        exports_dir: state.paths.exports_dir().display().to_string(),
+        migration_dir: state.paths.migration_tmp_dir().display().to_string(),
         db_path: state.paths.db_path.display().to_string(),
         config_path: state.paths.config_path.display().to_string(),
+        library_asset_count: records.len(),
+        library_file_count,
+        library_bytes,
         max_concurrent_downloads: cfg.max_concurrent_downloads,
         catalog_cache_hours: cfg.catalog_cache_hours,
         platform: std::env::consts::OS,
@@ -1082,7 +1364,7 @@ async fn open_system_dir(
     Json(req): Json<OpenDirRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let path: PathBuf = match req.target.as_str() {
-        "library" | "assets" => state.paths.library_root.clone(),
+        "library" | "assets" => state.paths.library_root(),
         "data" => state.paths.data_dir.clone(),
         "cache" => state.paths.cache_dir.clone(),
         "home" => state.paths.home.clone(),

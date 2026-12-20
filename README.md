@@ -16,7 +16,7 @@ PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断�
 | ![贴图预览](docs/screenshots/local-texture.png) | ![模型预览](docs/screenshots/local-model.png) |
 | **下载队列 · 实时进度** | **本地资产库** |
 | ![下载队列](docs/screenshots/downloads.png) | ![本地资产库](docs/screenshots/library.png) |
-| **来源站点 · 四个已接入 Provider** | **设置 · 存储维护与来源凭证** |
+| **来源站点 · 四个已接入 Provider** | **设置 · 数据迁移、存储维护与来源凭证** |
 | ![来源站点](docs/screenshots/providers.png) | ![设置](docs/screenshots/settings.png) |
 
 ---
@@ -84,6 +84,13 @@ PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断�
   - OBJ / MTL：使用本地 `OBJLoader` + `MTLLoader`，自动查找同目录 `.mtl` 与贴图，并把 MTL 材质转换为 `MeshStandardMaterial`（Diffuse、NormalGL/DX、Roughness、Metalness、AO、Emissive、Alpha），ambientCG 模型可直接实时预览；
   - `RoomEnvironment` 环境光 + 三点补光 + `OrbitControls`，支持自动旋转、线框模式、重置视角；不能预览的格式（如 USDZ）回退为静态封面并说明原因。
 - 本地贴图 / 模型抽屉展示概览、可预览贴图通道缩略图、文件清单与大小。
+
+### 数据迁移（在线迁移目录 / 跨设备迁移包）
+- **迁移资产库位置（无需重启）**：在「设置 → 数据迁移」填写目标目录，系统要求目标为空目录或尚未创建，且不能与当前资产库相同、互相嵌套或指向主目录 / 数据目录；会先完整复制文件并校验每个索引记录的文件存在与大小一致，再原子写入 `config.json` 的 `library_dir`、切换运行时资产库路径并清理旧目录（旧目录与主目录 / 数据目录存在包含关系时保留并给出警告）。旧目录清理失败会在结果中给出提示，新目录与索引已经生效。
+- **导出迁移包（ZIP）**：校验本地资产完整性后生成迁移包，包含 `manifest.json`（格式 `polyforge-migration`、版本、导出时间、资产/文件/字节统计、是否含凭证）、`library-index.json`（SQLite 本地库记录）、`config.json`（来源与运行配置）以及 `library/<dest_rel>/...` 下的全部资产文件（封面、`polyforge.asset.json`、模型与贴图）。默认**不包含**来源凭证；勾选选项后才会把 Poly Pizza API Key / Sketchfab Token 写入包内配置。导出包保存在 `<data>/exports/` 并自动下载（仅保留最新一份导出包）。
+- **导入迁移包（ZIP）**：流式上传并写入 `<data>/migration/`（单包上限 32 GiB），校验 `manifest.json` 格式与版本、索引字段及所有 ZIP 条目路径：仅允许 `manifest.json` / `library-index.json` / `config.json` 与索引已声明的 `library/<dest_rel>/...`，拒绝绝对路径、`..`、隐藏目录 / 文件（如 `.staging`）等 zip-slip 条目；解压到 `library/.staging/import-<uuid>/` 并限制解压总量，逐资产校验文件存在与大小一致后再提交。
+- **冲突策略与回滚**：`skip`（默认）跳过索引已存在或目标目录已存在的资产；`overwrite` 会先把旧资产目录移动到暂存备份，替换成功并写入 SQLite 后删除备份，提交或写索引失败时自动删除新目录并恢复备份。单个资产失败会记录到 `failures`，不会中断其他资产导入。若包内包含凭证且用户勾选恢复，会把非空凭证写回本机配置。
+- **并发互斥**：迁移（在线迁移 / 导出 / 导入）与新建、重试下载任务共用同一把异步互斥锁；存在进行中的下载任务时，迁移接口返回 `409 Conflict` 并提示先等待完成或取消。
 
 ### 来源站点与可扩展架构
 - 统一 `AssetProvider` trait 隔离不同来源，目录缓存、下载队列、SQLite 索引、本地预览与工作台页面全部与来源无关。
@@ -163,7 +170,7 @@ cargo build --release
 | --- | --- |
 | `max_concurrent_downloads` | 同时运行的下载任务数（1–6，界面提供 1–4 快捷调整） |
 | `catalog_cache_hours` | 目录缓存有效时长（小时），过期后自动刷新 |
-| `library_dir` | 可选；自定义资产库目录（相对路径按主目录解析），默认 `<home>/library` |
+| `library_dir` | 可选；自定义资产库目录（相对路径按主目录解析），默认 `<home>/library`；可在「设置 → 数据迁移 → 迁移资产库位置」在线迁移并立即生效，无需重启 |
 | `auto_open_browser` | 启动后是否自动打开默认浏览器 |
 | `poly_pizza_api_key` | 可选；Poly Pizza API Key（明文保存在本机配置中） |
 | `sketchfab_api_token` | 可选；Sketchfab API Token（明文保存在本机配置中） |
@@ -193,6 +200,7 @@ assets-all/
 │  ├─ catalog.rs                  # 目录缓存、搜索、筛选、排序、分面统计、按来源刷新
 │  ├─ downloads.rs                # 下载队列、并发闸门、Range 续传、重试、MD5、ZIP 安全解压、归档
 │  ├─ library.rs                  # 本地库视图、文件列目录、封面与原始文件访问
+│  ├─ migration.rs                # 数据迁移：在线迁移资产库、导出/导入 ZIP 迁移包、校验与回滚
 │  ├─ db.rs                       # SQLite 持久化（任务、任务文件归档/鉴权列、本地资产索引）
 │  └─ error.rs                    # 统一 API 错误
 ├─ web/
@@ -206,12 +214,14 @@ assets-all/
 │  │  ├─ library.js               # 本地资产库、详情抽屉、通道识别、校验
 │  │  ├─ viewer.js                # Three.js PBR 材质球、glTF/GLB 与 OBJ/MTL 预览
 │  │  ├─ providers.js             # 来源站点页（动态 Provider 卡片、管线、扩展契约）
-│  │  └─ settings.js              # 设置页（存储/缓存/维护/来源凭证）
+│  │  └─ settings.js              # 设置页（存储/缓存/数据迁移/维护/来源凭证）
 │  └─ vendor/three/               # three@0.170.0 本地文件（含 GLTFLoader、OBJLoader、MTLLoader 等）
 ├─ docs/screenshots/              # 界面截图
-├─ data/                          # 运行时生成：SQLite 与目录缓存
+├─ data/                          # 运行时生成：SQLite、目录缓存、导出包与上传暂存
 │  ├─ polyforge.db
-│  └─ cache/catalog_<provider>_{textures,models}.json
+│  ├─ cache/catalog_<provider>_{textures,models}.json
+│  ├─ exports/polyforge-migration-<unix>.zip
+│  └─ migration/                  # 迁移包导入上传暂存（导入结束自动清理）
 ├─ library/                       # 运行时生成：已归档资产
 │  └─ <provider>/<textures|models>/<asset_id>/<resolution>_<format>/
 └─ .tmp/                          # 本地日志、临时文件、测试产物（已 gitignore）
@@ -313,6 +323,9 @@ impl AssetProvider for OpenGameArtProvider {
 | `POST` | `/api/library/verify` | 校验本地资产完整性 |
 | `GET` | `/api/library/export` | 导出本地库清单 JSON |
 | `GET` / `PATCH` | `/api/settings` | 读取 / 修改运行配置与来源凭证（GET 不回显明文凭证） |
+| `POST` | `/api/migration/relocate` | 在线迁移资产库位置：`{ "target_dir": "<绝对路径或相对主目录的路径>" }`，校验、复制并切换路径后返回 `result` 与最新 `settings` |
+| `GET` | `/api/migration/export?include_credentials=0\|1` | 校验并生成 ZIP 迁移包，响应为 `application/zip` 附件，并通过 `X-PolyForge-*` 响应头返回文件名、资产数、文件数与体积 |
+| `POST` | `/api/migration/import` | `multipart/form-data` 导入迁移包：字段 `file`（ZIP）、`conflict`（`skip` / `overwrite`）、`apply_credentials`（`1` / `0`），返回 `result`（导入/跳过/失败/字节数与失败明细）与最新 `settings` |
 | `POST` | `/api/system/open` | 打开 `library` / `data` / `home` 目录 |
 
 创建下载任务示例（ambientCG 整包 ZIP，默认 4K PNG）：
@@ -346,8 +359,9 @@ PATCH /api/settings
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:TEMP = "D:\sgames\assets-all\.tmp"; $env:TMP = $env:TEMP
 
-cargo test --lib        # 15 个单元测试：路径安全、日期解析、URL 文件名解析、Poly Haven 目录/下载解析、
-                        # ambientCG 分辨率-格式-质量解析与 ZIP 下载解析、Poly Pizza 模型解析/slug、Sketchfab 搜索项解析等
+cargo test --lib        # 19 个单元测试：路径安全、日期解析、URL 文件名解析、Poly Haven 目录/下载解析、
+                        # ambientCG 分辨率-格式-质量解析与 ZIP 下载解析、Poly Pizza 模型解析/slug、Sketchfab 搜索项解析、
+                        # 数据迁移：路径/冲突策略校验、迁移包导出导入与跳过/覆盖、凭证按需导出恢复、资产库在线迁移
 cargo build --release
 ```
 
@@ -363,7 +377,8 @@ Get-ChildItem web\assets\*.js | ForEach-Object {
 - **ambientCG**：公开 API v3 真实全量目录刷新（约 17 秒，贴图 2,265 / 模型 34 / 合计 2,299）；`Concrete034` 文件清单返回 1K/2K/4K/8K/12K/16K 的 PNG/JPG 整包；`Wood066` 1K PNG ZIP 真实下载并解压 10 个文件，PBR 材质球按通道渲染正常；`3DApple001` 1K `SQ_PNG` ZIP 真实下载并解压 9 个文件（obj/mtl/blend/usdc/Color/NormalGL/NormalDX/AO/预览），OBJ/MTL 实时预览正常。
 - **Sketchfab**：公开搜索目录真实返回 120 条（首条 `Scifi Girl v.01`，likes 8,510、views 627,363，逐模型 CC 许可），文件清单正确列出 glTF 与 USDZ 体积；未配置 Token 时创建下载会返回清晰的中文错误，UI 显示凭证提示与设置入口。
 - **Poly Pizza**：无 API Key 时目录接口返回清晰中文错误，发现页展示「需要配置 Poly Pizza 凭证」错误态与操作按钮；凭证在设置页经 UI 保存 / 清除的读写与状态联动已验证。
-- **浏览器交互（本机 Chrome 无头 1440×1000 + CDP）**：多来源来源标签切换、ambientCG 贴图 / 模型抽屉默认 4K · PNG · 全通道勾选与 ZIP 提示、Sketchfab 抽屉（许可 / 点赞浏览 / glTF+USDZ / 缺 Token 提示）、Poly Pizza 缺 Key 错误态与来源提示、设置页凭证保存 / 清除、来源站点页四卡片与扩展契约、本地资产库、ambientCG PBR 材质球、ambientCG OBJ/MTL 实时预览。
+- **数据迁移**：以本机真实资产库（4 项资产 / 27 个索引文件 / 27.6 MB）导出迁移包（ZIP 25.6 MB，含 `manifest.json`、`library-index.json`、`config.json` 与全部资产文件）；在隔离测试主目录导入 4 项成功、二次 `skip` 导入全部跳过、`overwrite` 导入替换并清理旧目录标记文件；带假凭证导出后清空凭证再 `apply_credentials=1` 导入恢复成功（测后已清除）；在线迁移资产库到新目录（35 个文件 / 28.3 MB），旧目录清理、`config.json` 的 `library_dir` 更新、迁移后原始文件读取正常；嵌套目录目标被拒绝、进行中任务返回冲突。浏览器验证：设置页迁移卡片渲染、确认弹窗、在线迁移结果、导入包选择 / 跳过与覆盖确认 / 结果明细、导出下载与状态提示全部通过。
+- **浏览器交互（本机 Chrome 无头 1440×1000 + CDP）**：多来源来源标签切换、ambientCG 贴图 / 模型抽屉默认 4K · PNG · 全通道勾选与 ZIP 提示、Sketchfab 抽屉（许可 / 点赞浏览 / glTF+USDZ / 缺 Token 提示）、Poly Pizza 缺 Key 错误态与来源提示、设置页凭证保存 / 清除、设置页数据迁移、来源站点页四卡片与扩展契约、本地资产库、ambientCG PBR 材质球、ambientCG OBJ/MTL 实时预览。
 - 前端 9 个 ES Module 语法检查全部通过。
 
 ### 验证范围说明

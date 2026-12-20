@@ -842,7 +842,7 @@ async fn commit_staging(
     cover_file: Option<String>,
     staging: &Path,
 ) -> Result<(), String> {
-    let final_dir = mgr.paths.library_root.join(&job.spec.dest_rel);
+    let final_dir = mgr.paths.library_root().join(&job.spec.dest_rel);
     if let Some(parent) = final_dir.parent() {
         tokio::fs::create_dir_all(parent)
             .await

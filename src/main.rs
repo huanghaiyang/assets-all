@@ -140,7 +140,7 @@ async fn run() -> Result<()> {
     println!("  ─────────────────────────────────────────────────────");
     println!("  工作台地址 : {url}");
     println!("  数据主目录 : {}", state.paths.home.display());
-    println!("  本地资产库 : {}", state.paths.library_root.display());
+    println!("  本地资产库 : {}", state.paths.library_root().display());
     println!("  停止服务   : 按 Ctrl+C");
     println!();
 

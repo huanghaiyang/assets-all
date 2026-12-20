@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn unix_now() -> i64 {
@@ -96,7 +97,8 @@ pub struct Paths {
     pub cache_dir: PathBuf,
     pub db_path: PathBuf,
     pub config_path: PathBuf,
-    pub library_root: PathBuf,
+    /// Shared so the library location can be switched live after a migration.
+    library_root: Arc<RwLock<PathBuf>>,
 }
 
 impl Paths {
@@ -110,17 +112,7 @@ impl Paths {
         let cache_dir = data_dir.join("cache");
         let db_path = data_dir.join("polyforge.db");
         let config_path = home.join("config.json");
-        let library_root = match library_dir.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(dir) => {
-                let p = PathBuf::from(dir);
-                if p.is_absolute() {
-                    p
-                } else {
-                    home.join(p)
-                }
-            }
-            None => home.join("library"),
-        };
+        let library_root = resolve_library_root(&home, library_dir);
 
         for dir in [&home, &data_dir, &cache_dir, &library_root] {
             fs::create_dir_all(dir)
@@ -133,25 +125,67 @@ impl Paths {
             cache_dir,
             db_path,
             config_path,
-            library_root,
+            library_root: Arc::new(RwLock::new(library_root)),
         })
     }
 
+    /// Current local asset library root (may change after a data migration).
+    pub fn library_root(&self) -> PathBuf {
+        self.library_root
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    pub fn set_library_root(&self, root: PathBuf) {
+        *self
+            .library_root
+            .write()
+            .unwrap_or_else(|err| err.into_inner()) = root;
+    }
+
     pub fn staging_dir(&self) -> PathBuf {
-        self.library_root.join(".staging")
+        self.library_root().join(".staging")
+    }
+
+    pub fn exports_dir(&self) -> PathBuf {
+        self.data_dir.join("exports")
+    }
+
+    pub fn migration_tmp_dir(&self) -> PathBuf {
+        self.data_dir.join("migration")
     }
 
     pub fn ensure_runtime_dirs(&self) -> Result<()> {
+        let library_root = self.library_root();
+        let staging = library_root.join(".staging");
         for dir in [
             self.data_dir.as_path(),
             self.cache_dir.as_path(),
-            self.library_root.as_path(),
-            self.staging_dir().as_path(),
+            self.exports_dir().as_path(),
+            self.migration_tmp_dir().as_path(),
+            library_root.as_path(),
+            staging.as_path(),
         ] {
             fs::create_dir_all(dir)
                 .with_context(|| format!("无法创建目录 {}", dir.display()))?;
         }
         Ok(())
+    }
+}
+
+/// Resolve `library_dir` (relative paths are anchored at `home`) or default to `<home>/library`.
+pub fn resolve_library_root(home: &Path, library_dir: Option<&str>) -> PathBuf {
+    match library_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(dir) => {
+            let p = PathBuf::from(dir);
+            if p.is_absolute() {
+                p
+            } else {
+                home.join(p)
+            }
+        }
+        None => home.join("library"),
     }
 }
 

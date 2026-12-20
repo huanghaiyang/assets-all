@@ -199,6 +199,32 @@ impl CatalogService {
         }
     }
 
+    /// Read a cached catalog snapshot from memory or disk without touching the
+    /// network. Used by the read-only external retrieval API so searches stay
+    /// fast even when a remote source (e.g. CGBookcase) is slow.
+    pub fn cached_snapshot(&self, provider_id: &str, kind: AssetKind) -> Option<CatalogSnapshot> {
+        let key = Self::memory_key(provider_id, kind);
+        let ttl = self.ttl_seconds();
+        let existing = {
+            self.memory.read().unwrap().get(&key).cloned()
+        };
+        let entry = match existing {
+            Some(entry) => entry,
+            None => {
+                let entry = self.load_disk(provider_id, kind)?;
+                self.memory.write().unwrap().insert(key, entry.clone());
+                entry
+            }
+        };
+        let stale = !Self::is_fresh(entry.fetched_at, ttl);
+        Some(CatalogSnapshot {
+            items: entry.items,
+            fetched_at: entry.fetched_at,
+            stale,
+            warning: None,
+        })
+    }
+
     pub async fn query(&self, params: &CatalogQueryParams) -> Result<CatalogResponse> {
         let provider_id = params
             .provider

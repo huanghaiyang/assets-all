@@ -5,6 +5,8 @@ pub mod db;
 pub mod downloads;
 pub mod error;
 pub mod library;
+pub mod mcp;
 pub mod migration;
 pub mod models;
 pub mod providers;
+pub mod search;

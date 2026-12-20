@@ -4,9 +4,10 @@ import { renderDiscover, refreshCatalog, loadCatalog } from './discover.js';
 import { renderDownloads, updateDownloadsView } from './downloads.js';
 import { renderLibrary, updateLibraryView, openLocalDrawer } from './library.js';
 import { renderProviders } from './providers.js';
+import { renderExternal } from './external.js';
 import { renderSettings } from './settings.js';
 
-const PAGES = ['discover', 'downloads', 'library', 'providers', 'settings'];
+const PAGES = ['discover', 'downloads', 'library', 'providers', 'external', 'settings'];
 const ACTIVE_JOB_STATUSES = ['queued', 'running', 'verifying'];
 
 const state = {
@@ -324,6 +325,9 @@ function navigate(page) {
       break;
     case 'providers':
       renderProviders(root, ctx);
+      break;
+    case 'external':
+      renderExternal(root, ctx);
       break;
     case 'settings':
       renderSettings(root, ctx);

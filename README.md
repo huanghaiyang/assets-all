@@ -3,7 +3,7 @@
 > 本地优先（local-first）的多来源 PBR 贴图与 3D 模型采集、下载、归档与预览工作台。
 > **Rust + Axum + SQLite + Three.js**，单个可执行文件内嵌完整中文界面，已接入 **Poly Haven、ambientCG、Poly Pizza、Sketchfab、CGBookcase、TextureCan、ShareTextures、Kenney、Smithsonian 3D** 九个来源。
 
-PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断点续传或鉴权下载 → ZIP 自动解压 → MD5 校验 → 归档入库 → 本地实时预览」收拢到一条工具链里。所有数据、索引与素材都保存在本机；前端资源（包括 Three.js、OBJ/MTL 加载器）全部本地提供，不依赖任何 CDN。
+PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断点续传或鉴权下载 → ZIP 自动解压 → MD5 校验 → 归档入库 → 本地实时预览」收拢到一条工具链里。所有数据、索引与素材都保存在本机；前端资源（包括 Three.js、OBJ/MTL 加载器）全部本地提供，不依赖任何 CDN。同时提供只读的 **REST 与 MCP 检索入口**，供豆包、大模型、Agent 或其他程序直接检索九站目录与本地资产库。
 
 ---
 
@@ -18,6 +18,8 @@ PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断�
 | ![下载队列](docs/screenshots/downloads.png) | ![本地资产库](docs/screenshots/library.png) |
 | **来源站点 · 九个已接入 Provider** | **设置 · 数据迁移、存储维护与来源凭证** |
 | ![来源站点](docs/screenshots/providers.png) | ![设置](docs/screenshots/settings.png) |
+| **外部接入 · MCP 与 REST 只读检索入口** | **在线检索测试与只读边界说明** |
+| ![外部接入](docs/screenshots/external.png) | 同一页面内提供 MCP 配置复制、REST 端点列表、curl 示例与实时检索测试 |
 
 ---
 
@@ -102,6 +104,23 @@ PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断�
 - **导入迁移包（ZIP）**：流式上传并写入 `<data>/migration/`（单包上限 32 GiB），校验 `manifest.json` 格式与版本、索引字段及所有 ZIP 条目路径：仅允许 `manifest.json` / `library-index.json` / `config.json` 与索引已声明的 `library/<dest_rel>/...`，拒绝绝对路径、`..`、隐藏目录 / 文件（如 `.staging`）等 zip-slip 条目；解压到 `library/.staging/import-<uuid>/` 并限制解压总量，逐资产校验文件存在与大小一致后再提交。
 - **冲突策略与回滚**：`skip`（默认）跳过索引已存在或目标目录已存在的资产；`overwrite` 会先把旧资产目录移动到暂存备份，替换成功并写入 SQLite 后删除备份，提交或写索引失败时自动删除新目录并恢复备份。单个资产失败会记录到 `failures`，不会中断其他资产导入。若包内包含凭证且用户勾选恢复，会把非空凭证写回本机配置。
 - **并发互斥**：迁移（在线迁移 / 导出 / 导入）与新建、重试下载任务共用同一把异步互斥锁；存在进行中的下载任务时，迁移接口返回 `409 Conflict` 并提示先等待完成或取消。
+
+### 外部程序检索接入（MCP + REST 只读入口）
+- **MCP 单端点（推荐给豆包 / 大模型 / Agent）**：`POST /mcp` 实现 Streamable HTTP（无状态 JSON-RPC 2.0），支持 `initialize`、`ping`、`notifications/initialized`（202）、`tools/list`、`tools/call`；协商协议版本 `2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25`。`GET /mcp` 返回 405（不开启独立 SSE 流），`DELETE /mcp` 返回 204。工具返回值同时提供 `content[0].text`（紧凑 JSON）与 `structuredContent`，兼容新旧 MCP 客户端。
+- **6 个只读 MCP 工具**：
+  - `search_assets`：统一检索在线目录（9 个来源）与本地资产库，支持关键词、来源、类型、分类、范围、分页与 `refresh`；
+  - `search_library`：只检索已下载的本地资产；
+  - `get_asset`：在线素材元数据 + 本地已有副本列表；
+  - `get_asset_files`：素材可用的分辨率 / 文件分组 / 格式 / 文件大小（不创建下载）；
+  - `get_library_asset`：本地资产绝对路径、文件清单、MD5 与完整元数据；
+  - `list_providers`：来源列表、许可、凭证状态、目录缓存与本地资产数量。
+- **统一检索接口 `GET / POST /api/search`**：参数 `q`（POST 可用 `query`）、`scope=all|catalog|library`、`provider`（支持逗号分隔多个来源）、`kind=all|texture|model`、`category`、`limit`（1–100，默认 20）、`page`、`refresh`。跨来源聚合后按关键词 AND 匹配评分（名称精确/前缀/分词命中 > 标签/分类 > 描述，同分本地已有优先），返回 `total / returned / counts{catalog,library} / stale / warnings` 与精简结果列表。
+- **检索性能与缓存策略**：默认只读取内存 / 磁盘目录缓存，不访问来源站点；`scope=all/catalog` 且未指定单个来源时，无缓存的来源会被列入 `warnings` 并提示刷新。仅当显式指定单个来源且该来源尚无缓存，或传入 `refresh=true` 时才会实时拉取目录（`refresh=true` 会并发请求所选来源）。
+- **结果字段**：统一返回 `source`（`catalog` / `library`）、`id`、`provider`、`asset_id`、`kind`、`name`、`description`、`authors`、`categories`、`tags`、`in_library`；在线目录命中带 `library_ids`、`detail_url`（`/api/assets/{provider}/{asset_id}`）与 `files_url`；本地命中带 `library_id`、`resolution`、`format`、`size_bytes`、`file_count`、`dir_path`、`exists` 与 `/api/local-assets/{id}` 详情入口。
+- **只读详情接口**：`GET /api/assets/{provider}/{asset_id}`（在线素材 + 本地副本）、`GET /api/assets/{provider}/{asset_id}/files?kind=texture|model`（文件清单）、`GET /api/local-assets/{id}`（本地资产详情）、`GET /api/providers`、`GET /api/external/manifest`（能力清单、base_url、MCP 配置示例与全部工具名）。
+- **CORS 与只读边界**：上述只读接口与 `/mcp` 统一带 `Access-Control-Allow-Origin: *` 与预检响应（204），浏览器端外部程序也可调用；下载、删除、设置、迁移等写接口不带 CORS，仍只供内嵌工作台同源访问。只读外部路由不会创建下载任务或修改资产库。
+- **工作台「外部接入」页**：展示 MCP 地址与一键复制的客户端配置 JSON、6 个工具说明、REST 端点与 curl 示例、在线检索测试（可选关键词 / 范围 / 类型 / 来源，实时调用 `/api/search` 展示结果摘要）以及只读边界与访问安全说明。
+- **安全提示**：服务默认仅监听 `127.0.0.1`，本机豆包、桌面应用与脚本可直接访问；云端正向调用需要网络可达。若使用 `--host 0.0.0.0`，内嵌管理接口也会随监听地址暴露，请通过反向代理限制访问来源并增加鉴权，不要直接将管理端口暴露公网。
 
 ### 来源站点与可扩展架构
 - 统一 `AssetProvider` trait 隔离不同来源，目录缓存、下载队列、SQLite 索引、本地预览与工作台页面全部与来源无关。
@@ -199,7 +218,9 @@ assets-all/
 ├─ src/
 │  ├─ main.rs                     # CLI 解析、日志、启动 Axum 与浏览器
 │  ├─ lib.rs                      # 模块导出
-│  ├─ api.rs                      # REST API、凭证不回显、图片代理、应用装配
+│  ├─ api.rs                      # REST API、外部只读路由与 CORS、能力清单、图片代理、应用装配
+│  ├─ search.rs                   # 外部统一检索：跨来源聚合、评分排序、本地库注释、详情/文件清单辅助
+│  ├─ mcp.rs                      # MCP Streamable HTTP 服务：initialize / tools/list / tools/call 与 6 个只读工具
 │  ├─ config.rs                   # 配置、环境变量凭证与目录解析
 │  ├─ models.rs                   # 统一资产/文件清单/任务/库模型（含 ZIP 归档与鉴权字段）
 │  ├─ providers/
@@ -230,6 +251,7 @@ assets-all/
 │  │  ├─ library.js               # 本地资产库、详情抽屉、通道识别、校验
 │  │  ├─ viewer.js                # Three.js PBR 材质球、glTF/GLB 与 OBJ/MTL 预览
 │  │  ├─ providers.js             # 来源站点页（动态 Provider 卡片、管线、扩展契约）
+│  │  ├─ external.js              # 外部接入页（MCP 配置、REST 端点、在线检索测试、安全边界）
 │  │  └─ settings.js              # 设置页（存储/缓存/数据迁移/维护/来源凭证）
 │  └─ vendor/three/               # three@0.170.0 本地文件（含 GLTFLoader、OBJLoader、MTLLoader 等）
 ├─ docs/screenshots/              # 界面截图
@@ -250,14 +272,18 @@ assets-all/
 ## 架构总览
 
 ```text
+外部程序（豆包 / 大模型 / Agent / 脚本）
+   │  MCP：POST /mcp  ·  REST：GET/POST /api/search、详情、文件清单（只读，CORS）
+   ▼
 ┌──────────────────────────────────────────────────────────────────┐
 │ 浏览器工作台（中文界面，原生 ES Modules + Three.js 本地资源）       │
-│ 发现资源 │ 下载任务 │ 本地资产库 │ 来源站点 │ 设置                   │
+│ 发现资源 │ 下载任务 │ 本地资产库 │ 来源站点 │ 外部接入 │ 设置       │
 └───────────────────────────┬──────────────────────────────────────┘
                             │ REST /api/*（同源，本地 127.0.0.1）
 ┌───────────────────────────▼──────────────────────────────────────┐
 │                     Axum 本地服务（Rust）                          │
 │                                                                  │
+│  SearchService / MCP（search.rs、mcp.rs）── 只读，读取缓存与本地库 │
 │  CatalogService ──► ProviderRegistry ──► AssetProvider trait      │
 │       │                    │                  │                   │
 │       │                    │                  ├─ PolyHavenProvider │
@@ -283,6 +309,8 @@ assets-all/
 ```
 
 **下载归档流程**：`POST /api/downloads` 创建任务 → 入队等待并发槽位 → 在 `library/.staging/<job_id>/` 下载（逐文件 Range 续传或单包 ZIP，必要时注入来源鉴权头）并流式 MD5 → 失败自动重试 → 校验大小与 MD5 → 如声明了归档计划则安全解压并识别通道 → 生成 `cover.*` 与 `polyforge.asset.json` → 原子移动/替换到正式资产目录 → 写入 SQLite 本地库 → 前端轮询到 `completed` 后刷新概览与本地库。
+
+**外部检索流程**：外部程序调用 `POST /mcp`（`tools/call`）或 `GET/POST /api/search` → `search.rs` 将关键词做 AND 分词评分，合并 9 个来源的目录缓存（在线）与 SQLite 本地库（本地） → 本地已有资产优先并标注 `in_library` / `library_ids` → 按需调用 `GET /api/assets/{provider}/{asset_id}`、`GET /api/assets/{provider}/{asset_id}/files` 或 `GET /api/local-assets/{id}` 获取文件清单与本地路径。整条链路只读，不创建下载任务、不修改本地库。
 
 ---
 
@@ -325,8 +353,13 @@ impl AssetProvider for OpenGameArtProvider {
 | --- | --- | --- |
 | `GET` | `/api/health` | 健康检查（名称、版本、PID） |
 | `GET` | `/api/overview?provider=<id>` | 总览：全局或指定来源的目录数量、缓存状态、本地库统计、并发上限、凭证状态 |
-| `GET` | `/api/providers` | 已接入来源（固定顺序）与扩展规划 |
-| `GET` | `/api/catalog?provider=ambientcg&kind=all&q=&category=&sort=popular&page=1&page_size=48` | 目录检索、分面统计与分页 |
+| `GET` | `/api/providers` | 已接入来源（固定顺序）与扩展规划（只读外部接口，带 CORS） |
+| `GET` / `POST` | `/api/search?q=brick&scope=all&kind=texture&provider=polyhaven,ambientcg&limit=20&page=1&refresh=false` | **外部统一只读检索**：在线目录 + 本地库；POST 接受 JSON，`q` 可用 `query` 别名，返回 `total/returned/counts/stale/warnings/results` |
+| `GET` | `/api/assets/{provider}/{asset_id}` | **外部只读详情**：在线素材元数据、`detail_url`、`files_url` 与本地副本（`local_assets`） |
+| `GET` | `/api/assets/{provider}/{asset_id}/files?kind=texture\|model` | **外部只读文件清单**（与 `/api/providers/{provider}/assets/{id}/files` 等价） |
+| `GET` | `/api/local-assets/{id}` | **外部只读本地资产详情**：目录绝对路径、文件清单、MD5 与元数据（`id` 需 URL 编码） |
+| `GET` | `/api/external/manifest` | **外部接入能力清单**：base_url、MCP 地址、配置示例、6 个工具名、9 个来源与只读边界 |
+| `GET` | `/api/catalog?provider=ambientcg&kind=all&q=&category=&sort=popular&page=1&page_size=48` | 目录检索、分面统计与分页（工作台内部接口） |
 | `POST` | `/api/cache/refresh?provider=<id>` | 强制刷新指定来源目录；省略 `provider` 时刷新全部来源 |
 | `GET` | `/api/providers/{provider}/assets/{id}/files?kind=texture\|model` | 资产的文件清单（分辨率/格式/通道/大小） |
 | `GET` | `/api/providers/{provider}/image?url=...` | 来源图片代理（当前仅对 Poly Pizza 的 `poly.pizza` 及子域开放，携带 API Key） |
@@ -344,6 +377,7 @@ impl AssetProvider for OpenGameArtProvider {
 | `POST` | `/api/library/verify` | 校验本地资产完整性 |
 | `GET` | `/api/library/export` | 导出本地库清单 JSON |
 | `GET` / `PATCH` | `/api/settings` | 读取 / 修改运行配置与来源凭证（GET 不回显明文凭证） |
+| `POST` / `DELETE` | `/mcp` | **MCP Streamable HTTP 只读端点**：`POST` 处理 JSON-RPC（支持 `initialize`、`ping`、`tools/list`、`tools/call`，无状态直接返回 JSON）；`DELETE` 返回 204；`GET` 返回 405 |
 | `POST` | `/api/migration/relocate` | 在线迁移资产库位置：`{ "target_dir": "<绝对路径或相对主目录的路径>" }`，校验、复制并切换路径后返回 `result` 与最新 `settings` |
 | `GET` | `/api/migration/export?include_credentials=0\|1` | 校验并生成 ZIP 迁移包，响应为 `application/zip` 附件，并通过 `X-PolyForge-*` 响应头返回文件名、资产数、文件数与体积 |
 | `POST` | `/api/migration/import` | `multipart/form-data` 导入迁移包：字段 `file`（ZIP）、`conflict`（`skip` / `overwrite`）、`apply_credentials`（`1` / `0`），返回 `result`（导入/跳过/失败/字节数与失败明细）与最新 `settings` |
@@ -372,6 +406,58 @@ PATCH /api/settings
 }
 ```
 
+### 外部程序检索示例（MCP / REST）
+
+MCP 客户端配置（Streamable HTTP）：
+
+```json
+{
+  "mcpServers": {
+    "polyforge": {
+      "type": "http",
+      "url": "http://127.0.0.1:8787/mcp"
+    }
+  }
+}
+```
+
+MCP JSON-RPC 示例（HTTP 头需带 `Content-Type: application/json` 与 `Accept: application/json, text/event-stream`）：
+
+```json
+POST /mcp
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_assets","arguments":{"query":"brick wall","kind":"texture","limit":5}}}
+```
+
+| MCP 工具 | 作用 | 常用参数 |
+| --- | --- | --- |
+| `search_assets` | 检索在线目录 + 本地库 | `query`、`scope`、`provider`、`kind`、`category`、`limit`、`page`、`refresh` |
+| `search_library` | 仅检索本地资产库 | `query`、`provider`、`kind`、`category`、`limit`、`page` |
+| `get_asset` | 在线素材元数据与本地副本 | `provider`、`asset_id` |
+| `get_asset_files` | 在线素材文件清单 | `provider`、`asset_id`、`kind` |
+| `get_library_asset` | 本地资产路径、文件与 MD5 | `library_id` |
+| `list_providers` | 来源、许可、凭证与缓存状态 | 无 |
+
+```bash
+# 统一检索：在线目录 + 本地库（默认不联网，读取本地缓存）
+curl "http://127.0.0.1:8787/api/search?q=brick%20wall&kind=texture&limit=5"
+curl -X POST "http://127.0.0.1:8787/api/search" -H "Content-Type: application/json" \
+  -d '{"query":"chair","kind":"model","provider":"polyhaven,ambientcg","scope":"all","limit":3}'
+# 只查本地库 / 刷新在线缓存
+curl "http://127.0.0.1:8787/api/search?scope=library&limit=10"
+curl "http://127.0.0.1:8787/api/search?q=brick&provider=polyhaven&refresh=true&limit=5"
+# 能力清单、详情与文件清单
+curl "http://127.0.0.1:8787/api/external/manifest"
+curl "http://127.0.0.1:8787/api/assets/polyhaven/ArmChair_01"
+curl "http://127.0.0.1:8787/api/assets/polyhaven/ArmChair_01/files?kind=model"
+```
+
+检索行为要点：
+
+- 关键词按空白分词并做 AND 匹配（`brick wall` 同时要求命中 `brick` 与 `wall`），英文检索效果最好；中文需求可先由大模型转成英文关键词（MCP 指令中已提示）。
+- 排序优先级：名称精确/前缀/完整分词命中 > 标签与分类命中 > 描述命中；同分时本地资产优先。在线结果若已在本地库中会标 `in_library: true` 并给出 `library_ids`。
+- `scope=all` 默认只读缓存；若某个来源从未缓存（如未配置凭证的 Poly Pizza），不会阻塞整体检索，而会在 `warnings` 中列出。指定单一 `provider` 且其无缓存时会现场拉取一次；`refresh=true` 会并发刷新所选来源后返回。
+- 外部只读路由带 `Access-Control-Allow-Origin: *`，浏览器脚本也可直接调用；`/api/downloads`、`/api/library`、`/api/settings`、`/api/migration/*` 等写/管理接口不开放 CORS。
+
 ---
 
 ## 开发与测试
@@ -380,10 +466,11 @@ PATCH /api/settings
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:TEMP = "D:\sgames\assets-all\.tmp"; $env:TMP = $env:TEMP
 
-cargo test --lib        # 32 个单元测试：路径安全、日期解析、URL 文件名解析、Poly Haven 目录/下载解析、
+cargo test --lib        # 40 个单元测试：路径安全、日期解析、URL 文件名解析、Poly Haven 目录/下载解析、
                         # ambientCG 分辨率-格式-质量解析与 ZIP 下载解析、Poly Pizza 模型解析/slug、Sketchfab 搜索项解析、
                         # CGBookcase 全量 API/HTML 目录、缩略图规则、workflow 文件名；TextureCan 目录/详情/下载；ShareTextures 相对与直链优先级；
-                        # Kenney 目录/详情；Smithsonian API 目录/文件清单；以及数据迁移导出导入、跳过/覆盖、凭证恢复与在线迁移
+                        # Kenney 目录/详情；Smithsonian API 目录/文件清单；数据迁移导出导入、跳过/覆盖、凭证恢复与在线迁移；
+                        # 外部统一检索（分词评分、范围/类型/来源校验、query 别名、本地优先与去重）；MCP 工具清单/协议版本协商/参数校验
 cargo build --release
 ```
 
@@ -406,10 +493,13 @@ Get-ChildItem web\assets\*.js | ForEach-Object {
   - **Kenney**：3D 分类 50 个资源包；`road-block-kit` ZIP（7.7 MB）真实下载并解压 1,597 个文件（GLB / FBX / OBJ / 贴图 / License）；下载链接经动态签名接口换取。
   - **Smithsonian 3D**：API 聚合 366 个模型；`Blue Crab` standard GLB（7.2 MB）真实下载归档；文件清单返回 standard（GLB / glTF / OBJ / USDZ）与 source OBJ（179 MB）。UI 对有多格式的模型默认选中 standard GLB，而非完整精度大文件；仅有完整精度的模型（如部分头骨 PLY）会回退到 source。
   - 以上 6 项新增/取消测试均使用隔离主目录 `.tmp/e2e-home`，未污染正式本地资产库；真实文件落盘在 `library/<provider>/...` 并按来源分目录、含 `cover.*` 与 `polyforge.asset.json`。
-- **数据迁移**：
 - **数据迁移**：以本机真实资产库（4 项资产 / 27 个索引文件 / 27.6 MB）导出迁移包（ZIP 25.6 MB，含 `manifest.json`、`library-index.json`、`config.json` 与全部资产文件）；在隔离测试主目录导入 4 项成功、二次 `skip` 导入全部跳过、`overwrite` 导入替换并清理旧目录标记文件；带假凭证导出后清空凭证再 `apply_credentials=1` 导入恢复成功（测后已清除）；在线迁移资产库到新目录（35 个文件 / 28.3 MB），旧目录清理、`config.json` 的 `library_dir` 更新、迁移后原始文件读取正常；嵌套目录目标被拒绝、进行中任务返回冲突。浏览器验证：设置页迁移卡片渲染、确认弹窗、在线迁移结果、导入包选择 / 跳过与覆盖确认 / 结果明细、导出下载与状态提示全部通过。
+- **外部检索（MCP + REST，正式库 9 来源缓存 + 4 项本地资产实测）**：
+  - REST：`GET /api/search?q=brick&limit=5` 返回 `total=382 / returned=5 / counts=382,0 / stale=false / warnings=[]`，首条 `polyhaven / Brick Wall 006`；`GET /api/search?scope=library&limit=10` 返回 `total=4`，首条本地 `ambientcg:3DApple001:1k:sq_png`（`exists=true`、9 个文件、目录 `library/ambientcg/models/3DApple001/1k_sq_png`）；`POST /api/search` `{"query":"chair","scope":"all","kind":"model","limit":3}` 返回 `total=76 / counts=75,1`（首三条 ShareTextures `Chair 19/21/3`）；`/api/assets/polyhaven/ArmChair_01` 返回 `in_library=true / local_assets=1`，`/files?kind=model` 返回 3 个分辨率分组；`/api/local-assets/ambientcg%3A3DApple001%3A1k%3Asq_png` 详情正常；非法 `kind=mesh` 与 `provider=nope` 返回中文 400；`OPTIONS /api/search` 返回 204 与完整 CORS 头；`GET /mcp` 返回 405（`Allow: POST, OPTIONS`）；`GET /api/external/manifest` 返回 `base_url=http://127.0.0.1:8787`、6 个工具与 9 个来源。
+  - MCP：`initialize`（请求 `2025-06-18`）返回 `protocolVersion=2025-06-18`、`serverInfo.name=polyforge`、`capabilities.tools.listChanged=false`；无 id 的 `notifications/initialized` 返回 HTTP 202 空体；`tools/list` 返回 6 个工具；`tools/call search_assets`（`query="brick wall", kind="texture", limit=3`）返回 `isError=false / total=244 / first=Brick Wall 006`；`search_library` 返回 `total=4` 首条 3D Apple 001；`list_providers` 返回 9 来源（`polyhaven cached=true / textures=877`）；`get_asset`（`polyhaven/ArmChair_01`）返回 `in_library=true / local=1`；`get_library_asset` 返回 `files=9 / exists=true`；缺少必填参数返回 `isError=true` 与中文错误；未知工具返回 JSON-RPC `-32602`；非法 JSON 返回 HTTP 400 与 `-32700`。
+  - 浏览器（Chrome 无头 1440×1000 + CDP）：「外部接入」页渲染 6 个工具、6 个端点，首次进入自动检索 8 条，摘要「共 7,648 条（在线目录 7,644 · 本地库 4）」；输入 `brick wall` + 贴图筛选后摘要 244 条、首条 `Brick Wall 006`；快捷词 `chair` 与复制按钮正常，无水平溢出；截图见 `docs/screenshots/external.png`。
 - **浏览器交互（本机 Chrome 无头 1440×1000 + CDP）**：九个来源标签切换；CGBookcase 默认 4K PNG 全通道勾选；TextureCan 默认 4K ZIP 全通道；ShareTextures 贴图默认 4K PNG 全通道、模型默认 source FBX；Kenney 默认原始资源包 ZIP；Smithsonian 多格式模型默认 standard GLB（7.23 MB）并列出 glTF / OBJ / USDZ；ambientCG / Sketchfab / Poly Pizza 既有交互、设置页数据迁移与来源页九卡片、本地资产库均正常。
-- 前端 ES Module（含 discover.js）语法检查全部通过。
+- 前端 ES Module（含 discover.js、external.js）语法检查全部通过。
 
 ### 验证范围说明
 - Poly Pizza 与 Sketchfab 的**真实带凭证目录 / 下载**需要各自的 API Key / Token；当前开发环境未持有真实凭证，因此这两站已验证到「公开可访问部分 + 文件清单 + 缺凭证错误与 UI 引导 + 解析与下载逻辑单元测试」，带凭证的完整下载请配置后使用，如遇字段差异请以实际返回为准。
@@ -423,7 +513,7 @@ Get-ChildItem web\assets\*.js | ForEach-Object {
   - Sketchfab 每个模型遵循各自的 CC 许可（如 CC Attribution、CC Attribution-NonCommercial-ShareAlike 等），请以模型页与本地元数据为准并保留署名。
   - 请始终遵守各来源站点的使用条款、署名要求与下载频率限制；PolyForge 不绕过任何登录、付费或权限校验。
 - **凭证安全**：Poly Pizza API Key 与 Sketchfab API Token 明文保存在本机 `config.json`，不会通过设置接口回显；请勿把 `config.json` 提交到公开仓库或分享给他人（已在 `.gitignore` 中忽略）。
-- **网络访问**：仅目录同步/刷新、文件清单读取、缩略图代理与下载任务会访问来源站点；已缓存目录与本地资产库可离线浏览与预览。
-- **本地安全**：服务默认只监听 `127.0.0.1`，无鉴权，请勿直接暴露到公网；若修改 `--host` 请注意访问控制。
+- **网络访问**：仅目录同步/刷新、文件清单读取、缩略图代理与下载任务会访问来源站点；已缓存目录与本地资产库可离线浏览与预览。外部检索接口默认只读缓存，仅在显式传 `refresh=true` 或指定单一来源且该来源无缓存时才访问来源站点。
+- **本地安全**：服务默认只监听 `127.0.0.1`，无鉴权，请勿直接暴露到公网；若修改 `--host` 请注意访问控制。外部只读接口（`/api/search`、`/api/assets/*`、`/api/local-assets/*`、`/api/providers`、`/api/external/manifest`、`/mcp`）开启了 `Access-Control-Allow-Origin: *` 以便浏览器端程序调用，其中 `GET /api/local-assets/{id}` 会返回本机资产绝对路径，如通过反向代理对外提供请限制访问来源并增加鉴权。
 - **临时目录**：项目脚本会把 `TEMP/TMP` 指向 `./.tmp`，避免向 C 盘写入临时文件。
 - **软件许可**：PolyForge 代码采用 MIT 许可；内置 Three.js 遵循其 MIT 许可（见 `web/vendor/three/LICENSE`）。

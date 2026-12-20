@@ -9,11 +9,16 @@ use crate::library::{
     asset_dir, content_type_for, detail_from_record, open_path_in_file_manager,
     summary_from_record,
 };
+use crate::mcp;
 use crate::migration::{
     export_migration_package, import_migration_package, relocate_library, ConflictPolicy,
     ImportOutcome, ImportResult,
 };
 use crate::models::*;
+use crate::search::{
+    fetch_asset_files, get_asset_detail, get_local_asset_detail, search, AssetDetailResponse,
+    SearchParams, SearchResponse,
+};
 use crate::providers::ambientcg::AmbientCgProvider;
 use crate::providers::cgbookcase::CgBookcaseProvider;
 use crate::providers::kenney::KenneyProvider;
@@ -128,11 +133,27 @@ pub fn build_state(paths: Paths, config: AppConfig) -> anyhow::Result<AppState> 
     })
 }
 
+/// Read-only retrieval surface opened to external programs (Doubao, LLMs,
+/// agents, scripts). Only these routes receive permissive CORS headers; asset
+/// management endpoints stay same-origin for the embedded workbench.
 pub fn router(state: AppState) -> Router {
+    let external = Router::new()
+        .route("/api/search", get(search_assets_get).post(search_assets_post))
+        .route("/api/providers", get(list_providers))
+        .route("/api/assets/{provider}/{id}", get(get_asset_detail_handler))
+        .route("/api/assets/{provider}/{id}/files", get(get_asset_files))
+        .route("/api/local-assets/{id}", get(get_local_asset_handler))
+        .route("/api/external/manifest", get(get_external_manifest))
+        .route(
+            "/mcp",
+            get(mcp::mcp_get).post(mcp::mcp_post).delete(mcp::mcp_delete),
+        )
+        .layer(axum::middleware::from_fn(external_cors));
+
     Router::new()
+        .merge(external)
         .route("/api/health", get(health))
         .route("/api/overview", get(overview))
-        .route("/api/providers", get(list_providers))
         .route("/api/catalog", get(get_catalog))
         .route("/api/cache/refresh", post(refresh_cache))
         .route("/api/providers/{provider}/assets/{id}/files", get(get_asset_files))
@@ -157,6 +178,144 @@ pub fn router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES))
         .fallback(static_handler)
         .with_state(state)
+}
+
+async fn external_cors(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let is_preflight = request.method() == Method::OPTIONS;
+    let mut response = if is_preflight {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(request).await
+    };
+    let headers = response.headers_mut();
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static(
+            "Content-Type, Accept, Authorization, Mcp-Protocol-Version, Mcp-Session-Id",
+        ),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static("Mcp-Session-Id"),
+    );
+    headers.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("86400"));
+    response
+}
+
+fn request_base_url(headers: &axum::http::HeaderMap) -> String {
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("127.0.0.1:8787");
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| *value == "http" || *value == "https")
+        .unwrap_or("http");
+    format!("{proto}://{host}")
+}
+
+async fn get_external_manifest(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Json<serde_json::Value> {
+    let base = request_base_url(&headers);
+    let providers: Vec<serde_json::Value> = state
+        .providers
+        .list()
+        .into_iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "kinds": p.kinds,
+                "license": p.license,
+                "requires_auth": p.requires_auth,
+                "auth_configured": p.auth_configured
+            })
+        })
+        .collect();
+    Json(json!({
+        "name": "PolyForge",
+        "version": env!("CARGO_PKG_VERSION"),
+        "description": "本地优先的多来源 PBR 贴图与 3D 模型资产库，提供只读检索入口。",
+        "base_url": base,
+        "read_only": true,
+        "external_api": {
+            "search": {
+                "method": "GET / POST",
+                "path": "/api/search",
+                "params": ["q", "scope", "provider", "kind", "category", "limit", "page", "refresh"],
+                "notes": "scope=all|catalog|library；kind=all|texture|model；provider 支持逗号分隔多个来源；GET 使用查询参数，POST 接受同名字段 JSON（q 可写作 query）。"
+            },
+            "asset_detail": { "method": "GET", "path": "/api/assets/{provider}/{asset_id}" },
+            "asset_files": { "method": "GET", "path": "/api/assets/{provider}/{asset_id}/files?kind=texture|model" },
+            "local_asset_detail": { "method": "GET", "path": "/api/local-assets/{id}" },
+            "providers": { "method": "GET", "path": "/api/providers" },
+            "manifest": { "method": "GET", "path": "/api/external/manifest" }
+        },
+        "mcp": {
+            "url": format!("{base}/mcp"),
+            "transport": "streamable-http",
+            "protocol_versions": mcp::SUPPORTED_PROTOCOL_VERSIONS,
+            "tools": mcp::tool_names(),
+            "config_example": {
+                "mcpServers": {
+                    "polyforge": { "type": "http", "url": format!("{base}/mcp") }
+                }
+            }
+        },
+        "providers": providers,
+        "notes": [
+            "以上外部检索接口与 MCP 工具全部只读，不会创建下载任务、修改配置或删除资产。",
+            "服务默认仅监听 127.0.0.1；如需局域网或公网访问，请通过反向代理并限制访问来源。",
+            "默认检索本地目录缓存，速度快且不访问来源站点；refresh=true 或 POST /api/cache/refresh 可刷新目录。",
+            "中文检索建议转成英文关键词，例如 砖墙 -> brick wall、木地板 -> wood floor。",
+            "结果中的相对 detail_url / files_url 需拼上 base_url 后访问。"
+        ]
+    }))
+}
+
+async fn search_assets_get(
+    State(state): State<AppState>,
+    Query(params): Query<SearchParams>,
+) -> ApiResult<Json<SearchResponse>> {
+    Ok(Json(search(&state, &params).await?))
+}
+
+async fn search_assets_post(
+    State(state): State<AppState>,
+    Json(params): Json<SearchParams>,
+) -> ApiResult<Json<SearchResponse>> {
+    Ok(Json(search(&state, &params).await?))
+}
+
+async fn get_asset_detail_handler(
+    State(state): State<AppState>,
+    Path((provider_id, asset_id)): Path<(String, String)>,
+) -> ApiResult<Json<AssetDetailResponse>> {
+    Ok(Json(get_asset_detail(&state, &provider_id, &asset_id).await?))
+}
+
+async fn get_local_asset_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<LocalAssetDetail>> {
+    Ok(Json(get_local_asset_detail(&state, &id)?))
 }
 
 // ---------------------------------------------------------------------------
@@ -353,23 +512,7 @@ async fn get_asset_files(
     Path((provider_id, asset_id)): Path<(String, String)>,
     Query(query): Query<AssetFilesQuery>,
 ) -> ApiResult<Json<FileCatalog>> {
-    let provider = state
-        .providers
-        .get(&provider_id)
-        .ok_or_else(|| AppError::not_found(format!("未知来源：{provider_id}")))?;
-    let kind = match query.kind.as_deref().and_then(AssetKind::parse) {
-        Some(k) => k,
-        None => state
-            .catalogs
-            .get_asset(&provider_id, &asset_id)
-            .await?
-            .map(|a| a.kind)
-            .ok_or_else(|| AppError::not_found(format!("未找到资源：{asset_id}")))?,
-    };
-    let catalog = provider
-        .fetch_file_catalog(&asset_id, kind)
-        .await
-        .map_err(|e| AppError::bad_request(format!("读取文件清单失败：{e:#}")))?;
+    let catalog = fetch_asset_files(&state, &provider_id, &asset_id, query.kind.as_deref()).await?;
     Ok(Json(catalog))
 }
 
@@ -748,11 +891,7 @@ async fn get_library_asset(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<LocalAssetDetail>> {
-    let record = state
-        .db
-        .get_library_record(&id)?
-        .ok_or_else(|| AppError::not_found("本地资产不存在"))?;
-    Ok(Json(detail_from_record(&record, &state.paths)))
+    Ok(Json(get_local_asset_detail(&state, &id)?))
 }
 
 async fn library_cover(

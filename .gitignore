@@ -1,0 +1,17 @@
+# Rust build artifacts
+/target/
+
+# Local scratch / test artifacts
+/.tmp/
+
+# Runtime data (SQLite index, catalog cache, config, downloaded library)
+/data/
+/library/
+/config.json
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

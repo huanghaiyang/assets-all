@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0b0d10">
+  <title>PolyForge · PBR 资产工坊</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/three.module.js",
+        "three/addons/": "/vendor/three/addons/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="侧边导航">
+      <a class="brand" href="#discover" data-page="discover" aria-label="PolyForge 首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m16 3.5 10.5 5.8v12.4L16 28.5 5.5 21.7V9.3L16 3.5Z"/>
+            <path d="m5.5 9.3 10.5 5.9 10.5-5.9M16 15.2v13.3"/>
+            <path d="m10.6 6.5 10.4 5.9v6.2" opacity=".5"/>
+            <circle cx="16" cy="15.3" r="1.7" fill="currentColor" stroke="none"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <strong>PolyForge</strong>
+          <em>PBR 资产工坊</em>
+        </span>
+      </a>
+
+      <nav class="side-nav" aria-label="主导航">
+        <div class="nav-label">工作台</div>
+        <button class="nav-item active" data-page="discover" type="button">
+          <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15.7 8.3-2.2 5.2-5.2 2.2 2.2-5.2 5.2-2.2Z"/></svg></span>
+          <span class="nav-text">发现资源</span>
+        </button>
+        <button class="nav-item" data-page="downloads" type="button">
+          <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="m7.5 10 4.5 4.5L16.5 10"/><path d="M4 19.5h16"/></svg></span>
+          <span class="nav-text">下载任务</span>
+          <span class="nav-badge" id="nav-downloads-badge" hidden>0</span>
+        </button>
+        <button class="nav-item" data-page="library" type="button">
+          <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2.8 8.2 4.6v9.2L12 21.2l-8.2-4.6V7.4L12 2.8Z"/><path d="m3.8 7.4 8.2 4.6 8.2-4.6"/><path d="M12 12v9.2"/></svg></span>
+          <span class="nav-text">本地资产库</span>
+          <span class="nav-badge subtle" id="nav-library-badge" hidden>0</span>
+        </button>
+
+        <div class="nav-label">系统</div>
+        <button class="nav-item" data-page="providers" type="button">
+          <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.6 2.6 4 5.6 4 9s-1.4 6.4-4 9c-2.6-2.6-4-5.6-4-9s1.4-6.4 4-9Z"/></svg></span>
+          <span class="nav-text">来源站点</span>
+        </button>
+        <button class="nav-item" data-page="settings" type="button">
+          <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9"/><path d="M17 7h3"/><circle cx="15" cy="7" r="2"/><path d="M4 17h3"/><path d="M11 17h9"/><circle cx="9" cy="17" r="2"/></svg></span>
+          <span class="nav-text">设置</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="source-status" id="source-status" title="Poly Haven 目录服务状态">
+          <span class="source-dot"></span>
+          <div>
+            <strong>Poly Haven</strong>
+            <span id="source-status-text">CC0 · 已接入</span>
+          </div>
+        </div>
+        <div class="version-line">PolyForge <span id="app-version">v0.1.0</span> · Rust 本地服务</div>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-search">
+          <span class="topbar-search-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.8"/><path d="m20 20-3.4-3.4"/></svg>
+          </span>
+          <input id="global-search" type="search" placeholder="搜索 Poly Haven 贴图与模型，例如 concrete / chair / rock…" autocomplete="off" spellcheck="false" aria-label="搜索资产目录">
+          <button id="search-clear" class="search-clear" type="button" aria-label="清空搜索">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+          <kbd class="search-kbd" title="按 / 聚焦搜索">/</kbd>
+        </div>
+        <div class="topbar-actions">
+          <button id="refresh-catalog-btn" class="btn ghost small topbar-refresh" type="button" title="重新拉取 Poly Haven 资产目录">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4.2L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M4 13a8 8 0 0 0 14.3 4.2L20 15.5"/><path d="M20 20v-4.5h-4.5"/></svg>
+            <span class="btn-label">刷新目录</span>
+          </button>
+          <div class="topbar-status" id="topbar-status" title="本地服务运行状态">
+            <span class="signal-dot"></span>
+            <span id="topbar-status-text">本地服务</span>
+          </div>
+        </div>
+      </header>
+
+      <main id="main" class="main" tabindex="-1"></main>
+    </div>
+
+    <div id="drawer-root"></div>
+    <div id="modal-root"></div>
+    <div id="toast-root" aria-live="polite" aria-atomic="true"></div>
+  </div>
+
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>

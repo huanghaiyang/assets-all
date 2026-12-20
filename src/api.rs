@@ -1,5 +1,7 @@
 use crate::catalog::{CatalogQueryParams, CatalogService};
-use crate::config::{save_config, unix_now, AppConfig, Paths};
+use crate::config::{
+    poly_pizza_api_key, save_config, sketchfab_api_token, unix_now, AppConfig, Paths,
+};
 use crate::db::Db;
 use crate::downloads::JobManager;
 use crate::error::{ApiResult, AppError};
@@ -8,7 +10,10 @@ use crate::library::{
     summary_from_record,
 };
 use crate::models::*;
+use crate::providers::ambientcg::AmbientCgProvider;
 use crate::providers::polyhaven::PolyHavenProvider;
+use crate::providers::polypizza::PolyPizzaProvider;
+use crate::providers::sketchfab::SketchfabProvider;
 use crate::providers::{sanitize_relative_path, ProviderRegistry};
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -31,6 +36,7 @@ pub struct AppState {
     pub providers: Arc<ProviderRegistry>,
     pub catalogs: Arc<CatalogService>,
     pub jobs: Arc<JobManager>,
+    pub http: reqwest::Client,
 }
 
 /// Build the shared application state: database, provider registry, HTTP clients,
@@ -58,12 +64,22 @@ pub fn build_state(paths: Paths, config: AppConfig) -> anyhow::Result<AppState> 
         tracing::warn!("{recovered} 个未完成任务在启动时被标记为中断");
     }
 
-    let mut registry = ProviderRegistry::new();
-    registry.register(Arc::new(PolyHavenProvider::new(api_client.clone())));
-    let providers = Arc::new(registry);
-
     let max_concurrency = config.max_concurrent_downloads.clamp(1, 6);
     let config = Arc::new(RwLock::new(config.normalized()));
+
+    let mut registry = ProviderRegistry::new();
+    registry.register(Arc::new(PolyHavenProvider::new(api_client.clone())));
+    registry.register(Arc::new(AmbientCgProvider::new(api_client.clone())));
+    registry.register(Arc::new(PolyPizzaProvider::new(
+        api_client.clone(),
+        Arc::clone(&config),
+    )));
+    registry.register(Arc::new(SketchfabProvider::new(
+        api_client.clone(),
+        Arc::clone(&config),
+    )));
+    let providers = Arc::new(registry);
+
     let catalogs = Arc::new(CatalogService::new(
         Arc::clone(&providers),
         paths.cache_dir.clone(),
@@ -72,7 +88,8 @@ pub fn build_state(paths: Paths, config: AppConfig) -> anyhow::Result<AppState> 
     let jobs = Arc::new(JobManager::new(
         Arc::clone(&db),
         paths.clone(),
-        api_client,
+        Arc::clone(&config),
+        api_client.clone(),
         download_client,
         max_concurrency,
     ));
@@ -84,6 +101,7 @@ pub fn build_state(paths: Paths, config: AppConfig) -> anyhow::Result<AppState> 
         providers,
         catalogs,
         jobs,
+        http: api_client,
     })
 }
 
@@ -95,6 +113,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/catalog", get(get_catalog))
         .route("/api/cache/refresh", post(refresh_cache))
         .route("/api/providers/{provider}/assets/{id}/files", get(get_asset_files))
+        .route("/api/providers/{provider}/image", get(provider_image))
         .route("/api/downloads", get(list_downloads).post(create_download))
         .route("/api/downloads/clear-finished", post(clear_finished_downloads))
         .route("/api/downloads/{id}", get(get_download).delete(delete_download))
@@ -158,8 +177,13 @@ struct OverviewResponse {
     version: &'static str,
 }
 
-async fn build_overview(state: &AppState) -> ApiResult<OverviewResponse> {
-    let catalog = state.catalogs.overview("polyhaven").await?;
+#[derive(Deserialize, Default)]
+struct OverviewQuery {
+    provider: Option<String>,
+}
+
+async fn build_overview(state: &AppState, provider_id: &str) -> ApiResult<OverviewResponse> {
+    let catalog = state.catalogs.overview(provider_id).await?;
     let records = state.db.list_library_records()?;
     let bytes: u64 = records.iter().map(|r| r.size_bytes).sum();
     let textures = records
@@ -192,10 +216,20 @@ async fn build_overview(state: &AppState) -> ApiResult<OverviewResponse> {
     })
 }
 
-async fn overview(State(state): State<AppState>) -> ApiResult<Json<OverviewResponse>> {
-    Ok(Json(build_overview(&state).await?))
+async fn overview(
+    State(state): State<AppState>,
+    Query(query): Query<OverviewQuery>,
+) -> ApiResult<Json<OverviewResponse>> {
+    let provider_id = query
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("polyhaven");
+    Ok(Json(build_overview(&state, provider_id).await?))
 }
 
+#[allow(dead_code)]
 #[derive(Serialize)]
 struct RoadmapProvider {
     id: &'static str,
@@ -215,41 +249,9 @@ struct ProvidersResponse {
 }
 
 async fn list_providers(State(state): State<AppState>) -> Json<ProvidersResponse> {
-    let roadmap = vec![
-        RoadmapProvider {
-            id: "ambientcg",
-            name: "ambientCG",
-            homepage: "https://ambientcg.com/",
-            license: "CC0 1.0",
-            description: "高质量的 CC0 PBR 材质库，覆盖数千种常用表面材质与部分 3D 资产。",
-            note: "实现 AssetProvider 适配器并解析其下载清单即可复用下载队列与本地库。",
-            status: "planned",
-            kinds: vec!["贴图"],
-        },
-        RoadmapProvider {
-            id: "polypizza",
-            name: "Poly Pizza",
-            homepage: "https://poly.pizza/",
-            license: "CC0 / CC-BY 3.0",
-            description: "低多边形 3D 模型聚合站，适合原型制作与风格化场景。",
-            note: "接入时需按模型筛选许可类型，并把 CC-BY 署名写入资产元数据。",
-            status: "planned",
-            kinds: vec!["模型"],
-        },
-        RoadmapProvider {
-            id: "sketchfab",
-            name: "Sketchfab",
-            homepage: "https://sketchfab.com/",
-            license: "多许可（需筛选）",
-            description: "大型 3D 模型社区，支持 glTF 下载与在线预览。",
-            note: "需要 OAuth 授权、许可筛选与限流策略，计划作为可选来源接入。",
-            status: "planned",
-            kinds: vec!["模型"],
-        },
-    ];
     Json(ProvidersResponse {
         active: state.providers.list(),
-        roadmap,
+        roadmap: Vec::new(),
     })
 }
 
@@ -260,9 +262,58 @@ async fn get_catalog(
     Ok(Json(state.catalogs.query(&params).await?))
 }
 
-async fn refresh_cache(State(state): State<AppState>) -> ApiResult<Json<serde_json::Value>> {
-    let overview = state.catalogs.refresh("polyhaven").await?;
-    Ok(Json(json!({ "ok": true, "catalog": overview })))
+#[derive(Deserialize, Default)]
+struct RefreshQuery {
+    provider: Option<String>,
+}
+
+async fn refresh_cache(
+    State(state): State<AppState>,
+    Query(query): Query<RefreshQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let requested = query
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let single = requested.is_some();
+    let ids: Vec<String> = match &requested {
+        Some(id) => vec![id.clone()],
+        None => state.providers.list().into_iter().map(|p| p.id).collect(),
+    };
+    let mut results = Vec::new();
+    let mut ok_any = false;
+    let mut first_error: Option<String> = None;
+    for id in ids {
+        if state.providers.get(&id).is_none() {
+            let message = format!("未知来源：{id}");
+            if first_error.is_none() {
+                first_error = Some(message.clone());
+            }
+            results.push(json!({ "provider": id, "ok": false, "error": message }));
+            continue;
+        }
+        match state.catalogs.refresh(&id).await {
+            Ok(overview) => {
+                ok_any = true;
+                results.push(json!({ "provider": id, "ok": true, "catalog": overview }));
+            }
+            Err(e) => {
+                let message = format!("{e:#}");
+                if first_error.is_none() {
+                    first_error = Some(message.clone());
+                }
+                results.push(json!({ "provider": id, "ok": false, "error": message }));
+            }
+        }
+    }
+    if single && !ok_any {
+        return Err(AppError::bad_request(
+            first_error.unwrap_or_else(|| "刷新目录缓存失败".to_string()),
+        ));
+    }
+    Ok(Json(json!({ "ok": ok_any, "results": results })))
 }
 
 #[derive(Deserialize, Default)]
@@ -293,6 +344,76 @@ async fn get_asset_files(
         .await
         .map_err(|e| AppError::bad_request(format!("读取文件清单失败：{e:#}")))?;
     Ok(Json(catalog))
+}
+
+#[derive(Deserialize)]
+struct ImageProxyQuery {
+    url: String,
+}
+
+/// Proxies thumbnail images for sources whose CDN requires an API key header
+/// (Poly Pizza's static.poly.pizza). Only allowlisted HTTPS hosts are fetched.
+async fn provider_image(
+    State(state): State<AppState>,
+    Path(provider_id): Path<String>,
+    Query(query): Query<ImageProxyQuery>,
+) -> ApiResult<Response> {
+    if provider_id != "polypizza" {
+        return Err(AppError::not_found("该来源不需要图片代理"));
+    }
+    let parsed = reqwest::Url::parse(query.url.trim())
+        .map_err(|_| AppError::bad_request("图片地址无效"))?;
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if parsed.scheme() != "https" || !(host == "poly.pizza" || host.ends_with(".poly.pizza")) {
+        return Err(AppError::bad_request("图片地址不在允许的来源域名内"));
+    }
+    let key = {
+        let cfg = state.config.read().unwrap();
+        poly_pizza_api_key(&cfg)
+    }
+    .ok_or_else(|| AppError::bad_request("尚未配置 Poly Pizza API Key"))?;
+    let resp = state
+        .http
+        .get(parsed)
+        .header("x-auth-token", key)
+        .timeout(Duration::from_secs(25))
+        .send()
+        .await
+        .map_err(|e| AppError::internal(format!("拉取来源缩略图失败：{e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::bad_request(format!(
+            "来源缩略图返回 HTTP {}",
+            resp.status().as_u16()
+        )));
+    }
+    let content_type = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/webp")
+        .to_string();
+    if !content_type.to_ascii_lowercase().starts_with("image/") {
+        return Err(AppError::bad_request("来源返回的不是图片"));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| AppError::internal(format!("读取来源缩略图失败：{e}")))?;
+    if bytes.is_empty() || bytes.len() > 12 * 1024 * 1024 {
+        return Err(AppError::bad_request("来源缩略图大小异常"));
+    }
+    let mut response = Response::new(Body::from(bytes));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&content_type)
+            .unwrap_or_else(|_| HeaderValue::from_static("image/webp")),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    Ok(response)
 }
 
 // ---------------------------------------------------------------------------
@@ -389,6 +510,8 @@ async fn create_download_internal(
             group: f.group,
             status: "pending".to_string(),
             error: None,
+            archive: f.archive,
+            auth: f.auth,
         })
         .collect();
 
@@ -869,6 +992,8 @@ struct SettingsView {
     active_jobs: usize,
     catalog_cache_files: usize,
     catalog_cache_bytes: u64,
+    poly_pizza_configured: bool,
+    sketchfab_configured: bool,
 }
 
 fn build_settings_view(state: &AppState) -> ApiResult<SettingsView> {
@@ -890,6 +1015,8 @@ fn build_settings_view(state: &AppState) -> ApiResult<SettingsView> {
         active_jobs: state.db.count_active_jobs()?,
         catalog_cache_files: cache_files,
         catalog_cache_bytes: cache_bytes,
+        poly_pizza_configured: poly_pizza_api_key(&cfg).is_some(),
+        sketchfab_configured: sketchfab_api_token(&cfg).is_some(),
     })
 }
 
@@ -901,6 +1028,8 @@ async fn get_settings(State(state): State<AppState>) -> ApiResult<Json<SettingsV
 struct PatchSettingsRequest {
     max_concurrent_downloads: Option<usize>,
     catalog_cache_hours: Option<u64>,
+    poly_pizza_api_key: Option<String>,
+    sketchfab_api_token: Option<String>,
 }
 
 async fn patch_settings(
@@ -919,6 +1048,22 @@ async fn patch_settings(
             return Err(AppError::bad_request("目录缓存时长需在 1 到 168 小时之间"));
         }
         updated.catalog_cache_hours = hours;
+    }
+    if let Some(value) = req.poly_pizza_api_key {
+        let trimmed = value.trim();
+        updated.poly_pizza_api_key = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if let Some(value) = req.sketchfab_api_token {
+        let trimmed = value.trim();
+        updated.sketchfab_api_token = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
     }
     updated = updated.normalized();
     save_config(&state.paths.config_path, &updated)?;

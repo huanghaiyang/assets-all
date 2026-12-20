@@ -248,6 +248,9 @@ impl CatalogService {
                 bail!("{}", failures.join("；"));
             }
         }
+        if !failures.is_empty() && snapshots.iter().all(|(_, s)| s.items.is_empty()) {
+            bail!("{}", failures.join("；"));
+        }
 
         let mut warnings: Vec<String> = Vec::new();
         let mut stale = false;
@@ -355,8 +358,8 @@ impl CatalogService {
                     .then_with(|| b.downloads.cmp(&a.downloads))
             }),
             _ => filtered.sort_by(|a, b| {
-                b.downloads
-                    .cmp(&a.downloads)
+                asset_popularity(b)
+                    .cmp(&asset_popularity(a))
                     .then_with(|| {
                         a.name
                             .to_ascii_lowercase()
@@ -474,6 +477,9 @@ impl CatalogService {
         if !loaded_any {
             bail!("{}", errors.join("；"));
         }
+        if textures == 0 && models == 0 && !errors.is_empty() {
+            bail!("{}", errors.join("；"));
+        }
         warnings.extend(errors);
         if fetched_at == 0 {
             fetched_at = unix_now();
@@ -518,6 +524,14 @@ impl CatalogService {
             }
         }
         (count, bytes)
+    }
+}
+
+fn asset_popularity(asset: &AssetSummary) -> u64 {
+    if asset.downloads > 0 {
+        asset.downloads
+    } else {
+        asset.likes.unwrap_or(0)
     }
 }
 

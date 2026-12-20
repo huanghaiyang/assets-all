@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS job_files (
     group_name TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending',
     error TEXT,
+    archive_json TEXT,
+    auth_kind TEXT,
     PRIMARY KEY (job_id, rel_path),
     FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
 );
@@ -165,6 +167,10 @@ fn read_job_header(row: &Row<'_>) -> rusqlite::Result<JobHeader> {
 }
 
 fn read_job_file(row: &Row<'_>) -> rusqlite::Result<JobFile> {
+    let archive_json: Option<String> = row.get(7)?;
+    let archive = archive_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<ArchivePlan>(raw).ok());
     Ok(JobFile {
         rel_path: row.get(0)?,
         url: row.get(1)?,
@@ -173,6 +179,8 @@ fn read_job_file(row: &Row<'_>) -> rusqlite::Result<JobFile> {
         group: row.get(4)?,
         status: row.get(5)?,
         error: row.get(6)?,
+        archive,
+        auth: row.get(8)?,
     })
 }
 
@@ -197,6 +205,19 @@ fn read_library_row(row: &Row<'_>) -> rusqlite::Result<LibraryRow> {
     })
 }
 
+fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let exists = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(std::result::Result::ok)
+        .any(|name| name == column);
+    drop(stmt);
+    if !exists {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ddl}"))?;
+    }
+    Ok(())
+}
+
 const JOB_COLUMNS: &str = "id, spec_json, status, error, total_bytes, downloaded_bytes, total_files, completed_files, current_file, created_at, started_at, finished_at";
 const LIBRARY_COLUMNS: &str = "id, provider, asset_id, title, kind, resolution, format, dest_rel, size_bytes, file_count, cover_file, meta_json, files_json, groups_json, downloaded_at, updated_at";
 
@@ -213,6 +234,9 @@ impl Db {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA).context("初始化数据库表结构失败")?;
+        // Lightweight migrations for databases created by earlier versions.
+        ensure_column(&conn, "job_files", "archive_json", "TEXT")?;
+        ensure_column(&conn, "job_files", "auth_kind", "TEXT")?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -256,9 +280,13 @@ impl Db {
         )?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO job_files (job_id, seq, rel_path, url, size, md5, group_name, status, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO job_files (job_id, seq, rel_path, url, size, md5, group_name, status, error, archive_json, auth_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
             for (seq, file) in job.files.iter().enumerate() {
+                let archive_json = file
+                    .archive
+                    .as_ref()
+                    .and_then(|plan| serde_json::to_string(plan).ok());
                 stmt.execute(params![
                     job.id,
                     seq as i64,
@@ -269,6 +297,8 @@ impl Db {
                     file.group,
                     file.status,
                     file.error,
+                    archive_json,
+                    file.auth,
                 ])?;
             }
         }
@@ -278,7 +308,7 @@ impl Db {
 
     fn load_job_files(&self, conn: &Connection, job_id: &str) -> Result<Vec<JobFile>> {
         let mut stmt = conn.prepare(
-            "SELECT rel_path, url, size, md5, group_name, status, error FROM job_files WHERE job_id = ?1 ORDER BY seq ASC",
+            "SELECT rel_path, url, size, md5, group_name, status, error, archive_json, auth_kind FROM job_files WHERE job_id = ?1 ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map(params![job_id], read_job_file)?;
         let mut files = Vec::new();

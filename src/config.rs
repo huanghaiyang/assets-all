@@ -35,6 +35,12 @@ pub struct AppConfig {
     pub library_dir: Option<String>,
     #[serde(default = "default_true")]
     pub auto_open_browser: bool,
+    /// Optional Poly Pizza API key. Environment variable POLY_PIZZA_API_KEY is used when empty.
+    #[serde(default)]
+    pub poly_pizza_api_key: Option<String>,
+    /// Optional Sketchfab API token. Environment variable SKETCHFAB_API_TOKEN is used when empty.
+    #[serde(default)]
+    pub sketchfab_api_token: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -44,8 +50,35 @@ impl Default for AppConfig {
             catalog_cache_hours: default_cache_hours(),
             library_dir: None,
             auto_open_browser: true,
+            poly_pizza_api_key: None,
+            sketchfab_api_token: None,
         }
     }
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn non_empty_value(value: &Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+pub fn poly_pizza_api_key(cfg: &AppConfig) -> Option<String> {
+    non_empty_value(&cfg.poly_pizza_api_key).or_else(|| non_empty_env("POLY_PIZZA_API_KEY"))
+}
+
+pub fn sketchfab_api_token(cfg: &AppConfig) -> Option<String> {
+    non_empty_value(&cfg.sketchfab_api_token)
+        .or_else(|| non_empty_env("SKETCHFAB_API_TOKEN"))
+        .or_else(|| non_empty_env("SKETCHFAB_TOKEN"))
 }
 
 impl AppConfig {

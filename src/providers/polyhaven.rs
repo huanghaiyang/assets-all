@@ -92,6 +92,9 @@ impl AssetProvider for PolyHavenProvider {
                 "断点续传 + MD5 完整性校验".to_string(),
                 "glTF 与 PBR 贴图本地实时预览".to_string(),
             ],
+            requires_auth: false,
+            auth_configured: true,
+            auth_note: String::new(),
         }
     }
 
@@ -189,6 +192,9 @@ pub fn parse_catalog_asset(id: &str, kind: AssetKind, raw: &Value) -> AssetSumma
             .unwrap_or_default(),
         polycount: raw.get("polycount").and_then(Value::as_u64),
         date_published: raw.get("date_published").and_then(Value::as_i64),
+        license: Some("CC0 1.0".to_string()),
+        likes: None,
+        views: None,
         attributes: raw
             .get("attributes")
             .and_then(Value::as_object)
@@ -485,6 +491,8 @@ fn collect_entry_files(
                 .unwrap_or("")
                 .to_ascii_lowercase(),
             group: group.to_string(),
+            archive: None,
+            auth: None,
         });
     }
 
@@ -573,6 +581,8 @@ pub fn resolve_from_manifest(req: &ResolveRequest, manifest: &Value) -> Result<R
                         .unwrap_or("")
                         .to_ascii_lowercase(),
                     group: group.clone(),
+                    archive: None,
+                    auth: None,
                 });
                 groups.push(group);
             }

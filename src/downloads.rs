@@ -1,6 +1,7 @@
-use crate::config::{unix_now, Paths};
+use crate::config::{poly_pizza_api_key, unix_now, AppConfig, Paths};
 use crate::db::Db;
 use crate::models::*;
+use crate::providers::sanitize_relative_path;
 use anyhow::Result;
 use futures_util::StreamExt;
 use md5::{Digest, Md5};
@@ -127,6 +128,7 @@ impl JobRuntime {
 pub struct JobManager {
     db: Arc<Db>,
     paths: Paths,
+    config: Arc<RwLock<AppConfig>>,
     http: reqwest::Client,
     download_client: reqwest::Client,
     gate: Arc<DynamicGate>,
@@ -152,6 +154,7 @@ impl JobManager {
     pub fn new(
         db: Arc<Db>,
         paths: Paths,
+        config: Arc<RwLock<AppConfig>>,
         http: reqwest::Client,
         download_client: reqwest::Client,
         max_concurrency: usize,
@@ -160,6 +163,7 @@ impl JobManager {
         Self {
             db,
             paths,
+            config,
             http,
             download_client,
             gate: DynamicGate::new(max_concurrency),
@@ -169,6 +173,21 @@ impl JobManager {
 
     pub fn set_max_concurrency(&self, max: usize) {
         self.gate.set_max(max);
+    }
+
+    /// Resolve non-secret auth references (persisted with job files) into request headers
+    /// at download time, so API keys never end up in job JSON or API responses.
+    fn auth_headers(&self, auth_kind: Option<&str>) -> Vec<(String, String)> {
+        match auth_kind {
+            Some("polypizza") => {
+                let cfg = self.config.read().unwrap();
+                match poly_pizza_api_key(&cfg) {
+                    Some(key) => vec![("x-auth-token".to_string(), key)],
+                    None => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn decorate(&self, mut job: DownloadJob) -> DownloadJob {
@@ -296,6 +315,7 @@ async fn download_one_file(
     jf: &JobFile,
     staging: &Path,
     rt: &JobRuntime,
+    auth_headers: &[(String, String)],
 ) -> Result<DownloadedFile, FileError> {
     let dest = staging.join(&jf.rel_path);
     if let Some(parent) = dest.parent() {
@@ -376,6 +396,9 @@ async fn download_one_file(
         }
 
         let mut request = client.get(&jf.url);
+        for (name, value) in auth_headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
         if resume_from > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={resume_from}-"));
         }
@@ -508,17 +531,259 @@ async fn download_one_file(
     )))
 }
 
-async fn fetch_cover(client: &reqwest::Client, job: &DownloadJob, staging: &Path) -> Option<String> {
+enum ExtractError {
+    Cancelled,
+    Failed(String),
+}
+
+/// Infer a library channel/group id from an extracted file's relative path.
+fn infer_archive_group(rel_path: &str, kind: AssetKind, fallback: &str) -> String {
+    let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or("").to_string();
+    if matches!(
+        ext.as_str(),
+        "jpg" | "jpeg" | "png" | "webp" | "tga" | "bmp" | "exr" | "tif" | "tiff" | "hdr"
+    ) {
+        if lower.contains("normalgl") || lower.contains("nor_gl") || lower.contains("normal_gl") || lower.contains("normal-opengl") {
+            return "nor_gl".to_string();
+        }
+        if lower.contains("normaldx") || lower.contains("nor_dx") || lower.contains("normal_dx") || lower.contains("normal-directx") {
+            return "nor_dx".to_string();
+        }
+        if lower.contains("ambientocclusion")
+            || lower.contains("ambient_occlusion")
+            || lower.contains("ambient-occlusion")
+            || lower.contains("occlusion")
+            || lower.contains("_ao")
+            || lower.contains("-ao")
+        {
+            return "ao".to_string();
+        }
+        if lower.contains("roughness") || lower.contains("rough") {
+            return "rough".to_string();
+        }
+        if lower.contains("metalness") || lower.contains("metallic") || lower.contains("metal") {
+            return "metal".to_string();
+        }
+        if lower.contains("displacement") || lower.contains("disp") || lower.contains("height") {
+            return "displacement".to_string();
+        }
+        if lower.contains("basecolor")
+            || lower.contains("base_color")
+            || lower.contains("albedo")
+            || lower.contains("diffuse")
+            || lower.contains("color")
+        {
+            return "diffuse".to_string();
+        }
+        if lower.contains("emissive") || lower.contains("emission") {
+            return "emissive".to_string();
+        }
+        if lower.contains("opacity") || lower.contains("alpha") {
+            return "alpha".to_string();
+        }
+        if lower.contains("specular") || lower.contains("_spec") {
+            return "spec".to_string();
+        }
+        if lower.contains("bump") {
+            return "bump".to_string();
+        }
+        if lower.contains("normal") {
+            return "nor_gl".to_string();
+        }
+        return "preview".to_string();
+    }
+    if kind == AssetKind::Model {
+        match ext.as_str() {
+            "gltf" | "glb" | "bin" => return "gltf".to_string(),
+            "obj" => return "obj".to_string(),
+            "fbx" => return "fbx".to_string(),
+            "blend" => return "blend".to_string(),
+            "usd" | "usdc" | "usda" | "usdz" => return "usd".to_string(),
+            "mtl" => return "mtl".to_string(),
+            _ => {}
+        }
+    }
+    match ext.as_str() {
+        "blend" | "usdc" | "usda" | "usdz" | "mtlx" | "tres" => "source".to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
+fn extract_archive_blocking(
+    jf: &JobFile,
+    plan: &ArchivePlan,
+    kind: AssetKind,
+    staging: &Path,
+    cancel: &CancellationToken,
+) -> Result<Vec<StoredLocalFile>, ExtractError> {
+    use std::io::{Read, Write};
+
+    let archive_path = staging.join(&jf.rel_path);
+    let file = fs::File::open(&archive_path)
+        .map_err(|e| ExtractError::Failed(format!("无法打开压缩包：{e}")))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| ExtractError::Failed(format!("压缩包格式无效：{e}")))?;
+
+    let keep: Vec<String> = plan
+        .keep_extensions
+        .iter()
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let strip = plan.strip_components;
+    let fallback = jf.group.clone();
+    let parent_prefix = Path::new(&jf.rel_path)
+        .parent()
+        .and_then(|p| p.to_str())
+        .map(|s| s.replace('\\', "/"))
+        .filter(|s| !s.is_empty());
+
+    let mut stored: Vec<StoredLocalFile> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for idx in 0..archive.len() {
+        if cancel.is_cancelled() {
+            return Err(ExtractError::Cancelled);
+        }
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| ExtractError::Failed(format!("读取压缩包条目失败：{e}")))?;
+        if entry.is_dir() {
+            continue;
+        }
+        // Reject absolute paths and `..` traversal.
+        if entry.enclosed_name().is_none() {
+            continue;
+        }
+        let raw_name = entry.name().replace('\\', "/");
+        let parts: Vec<&str> = raw_name.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        if parts
+            .iter()
+            .any(|p| p.starts_with('.') || p.eq_ignore_ascii_case("__MACOSX"))
+        {
+            continue;
+        }
+        let rel_inner = if strip > 0 {
+            if parts.len() <= strip {
+                continue;
+            }
+            parts[strip..].join("/")
+        } else {
+            parts.join("/")
+        };
+        let Ok(safe_inner) = sanitize_relative_path(&rel_inner) else {
+            continue;
+        };
+        let entry_ext = Path::new(&safe_inner)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !keep.is_empty() && !keep.iter().any(|k| k == &entry_ext) {
+            continue;
+        }
+        let rel_path = match &parent_prefix {
+            Some(prefix) => format!("{prefix}/{safe_inner}"),
+            None => safe_inner.clone(),
+        };
+        if !seen.insert(rel_path.clone()) {
+            return Err(ExtractError::Failed(format!(
+                "压缩包内文件路径冲突：{rel_path}"
+            )));
+        }
+        let dest = staging.join(&rel_path);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| ExtractError::Failed(format!("无法创建解压目录：{e}")))?;
+        }
+        let part = part_path(&dest);
+        let mut out = fs::File::create(&part)
+            .map_err(|e| ExtractError::Failed(format!("无法写入解压文件：{e}")))?;
+        let mut hasher = Md5::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut size: u64 = 0;
+        loop {
+            if cancel.is_cancelled() {
+                drop(out);
+                let _ = fs::remove_file(&part);
+                return Err(ExtractError::Cancelled);
+            }
+            let n = entry
+                .read(&mut buf)
+                .map_err(|e| ExtractError::Failed(format!("解压 {rel_path} 失败：{e}")))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])
+                .map_err(|e| ExtractError::Failed(format!("写入 {rel_path} 失败：{e}")))?;
+            hasher.update(&buf[..n]);
+            size += n as u64;
+        }
+        out.flush()
+            .map_err(|e| ExtractError::Failed(format!("刷新 {rel_path} 失败：{e}")))?;
+        drop(out);
+        fs::rename(&part, &dest)
+            .map_err(|e| ExtractError::Failed(format!("落盘 {rel_path} 失败：{e}")))?;
+        let group = infer_archive_group(&rel_path, kind, &fallback);
+        stored.push(StoredLocalFile {
+            rel_path,
+            size,
+            md5: hex::encode(hasher.finalize()),
+            group,
+        });
+    }
+
+    if stored.is_empty() {
+        return Err(ExtractError::Failed(
+            "压缩包内没有符合过滤条件的文件".to_string(),
+        ));
+    }
+    if !plan.keep_archive {
+        let _ = fs::remove_file(&archive_path);
+    }
+    Ok(stored)
+}
+
+async fn extract_archive(
+    jf: &JobFile,
+    plan: &ArchivePlan,
+    kind: AssetKind,
+    staging: &Path,
+    cancel: &CancellationToken,
+) -> Result<Vec<StoredLocalFile>, ExtractError> {
+    let jf = jf.clone();
+    let plan = plan.clone();
+    let staging = staging.to_path_buf();
+    let cancel = cancel.clone();
+    match tokio::task::spawn_blocking(move || {
+        extract_archive_blocking(&jf, &plan, kind, &staging, &cancel)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(e) => Err(ExtractError::Failed(format!("解压任务异常：{e}"))),
+    }
+}
+
+async fn fetch_cover(
+    client: &reqwest::Client,
+    job: &DownloadJob,
+    staging: &Path,
+    auth_headers: &[(String, String)],
+) -> Option<String> {
     let url = job.spec.asset.thumbnail_url.trim();
     if url.is_empty() {
         return None;
     }
-    let resp = client
-        .get(url)
-        .timeout(Duration::from_secs(25))
-        .send()
-        .await
-        .ok()?;
+    let mut request = client.get(url).timeout(Duration::from_secs(25));
+    for (name, value) in auth_headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    let resp = request.send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -665,8 +930,27 @@ async fn run_job_lifecycle(
             .db
             .update_job_file_status(job_id, &jf.rel_path, "downloading", None);
 
-        match download_one_file(&mgr.download_client, jf, staging, rt).await {
+        let auth_headers = mgr.auth_headers(jf.auth.as_deref());
+        match download_one_file(&mgr.download_client, jf, staging, rt, &auth_headers).await {
             Ok(downloaded) => {
+                let mut extracted: Option<Vec<StoredLocalFile>> = None;
+                if let Some(plan) = &jf.archive {
+                    rt.set_current(Some(format!("{} · 正在解压", jf.rel_path)));
+                    match extract_archive(jf, plan, job.spec.asset.kind, staging, &rt.cancel).await {
+                        Ok(list) => extracted = Some(list),
+                        Err(ExtractError::Cancelled) => return Err(JobFailure::Cancelled),
+                        Err(ExtractError::Failed(message)) => {
+                            let _ = mgr.db.update_job_file_status(
+                                job_id,
+                                &jf.rel_path,
+                                "failed",
+                                Some(&message),
+                            );
+                            rt.set_current(None);
+                            return Err(JobFailure::Failed(format!("{}：解压失败：{}", jf.rel_path, message)));
+                        }
+                    }
+                }
                 let _ = mgr
                     .db
                     .update_job_file_status(job_id, &jf.rel_path, "done", None);
@@ -676,12 +960,15 @@ async fn run_job_lifecycle(
                     .fetch_add(downloaded.size, Ordering::SeqCst);
                 rt.active_file_bytes.store(0, Ordering::SeqCst);
                 rt.completed_files.fetch_add(1, Ordering::SeqCst);
-                stored.push(StoredLocalFile {
-                    rel_path: jf.rel_path.clone(),
-                    size: downloaded.size,
-                    md5: downloaded.md5,
-                    group: jf.group.clone(),
-                });
+                match extracted {
+                    Some(list) => stored.extend(list),
+                    None => stored.push(StoredLocalFile {
+                        rel_path: jf.rel_path.clone(),
+                        size: downloaded.size,
+                        md5: downloaded.md5,
+                        group: jf.group.clone(),
+                    }),
+                }
             }
             Err(FileError::Cancelled) => return Err(JobFailure::Cancelled),
             Err(FileError::Failed(message)) => {
@@ -703,7 +990,16 @@ async fn run_job_lifecycle(
     rt.set_current(None);
     let _ = mgr.db.update_job_status(job_id, "verifying", None);
 
-    let cover_file = fetch_cover(&mgr.http, job, staging).await;
+    let cover_auth = if job.spec.asset.provider == "polypizza" {
+        vec![("polypizza".to_string(), String::new())]
+    } else {
+        Vec::new()
+    };
+    let cover_headers: Vec<(String, String)> = cover_auth
+        .iter()
+        .flat_map(|(kind, _)| mgr.auth_headers(Some(kind.as_str())))
+        .collect();
+    let cover_file = fetch_cover(&mgr.http, job, staging, &cover_headers).await;
     write_bundle_metadata(job, &stored, cover_file.as_deref(), staging)
         .await
         .map_err(|e| JobFailure::Failed(format!("写入资产元数据失败：{e:#}")))?;

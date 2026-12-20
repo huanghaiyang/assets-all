@@ -52,6 +52,15 @@ pub struct ProviderInfo {
     pub kinds: Vec<AssetKind>,
     pub status: String,
     pub features: Vec<String>,
+    /// Whether full functionality (catalog or download) requires a user credential.
+    #[serde(default)]
+    pub requires_auth: bool,
+    /// Whether a credential is currently available via config or environment.
+    #[serde(default)]
+    pub auth_configured: bool,
+    /// Human readable note explaining how to configure the credential.
+    #[serde(default)]
+    pub auth_note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -70,6 +79,15 @@ pub struct AssetSummary {
     pub dimensions: Vec<f64>,
     pub polycount: Option<u64>,
     pub date_published: Option<i64>,
+    /// Per-asset license label when the source mixes licenses (e.g. Poly Pizza).
+    #[serde(default)]
+    pub license: Option<String>,
+    /// Like count for community sites such as Sketchfab.
+    #[serde(default)]
+    pub likes: Option<u64>,
+    /// View count for community sites such as Sketchfab.
+    #[serde(default)]
+    pub views: Option<u64>,
     #[serde(default)]
     pub attributes: HashMap<String, serde_json::Value>,
 }
@@ -115,6 +133,20 @@ pub struct ResolveRequest {
     pub groups: Vec<String>,
 }
 
+/// Instructions for expanding a downloaded archive (zip) inside the staging directory.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ArchivePlan {
+    /// Lower-case file extensions to keep (without dot). Empty keeps every safe file.
+    #[serde(default)]
+    pub keep_extensions: Vec<String>,
+    /// Keep the original archive after successful extraction.
+    #[serde(default)]
+    pub keep_archive: bool,
+    /// Number of leading path components to strip from archive entries.
+    #[serde(default)]
+    pub strip_components: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedFile {
     /// Path relative to the asset's download directory.
@@ -123,6 +155,12 @@ pub struct ResolvedFile {
     pub size: u64,
     pub md5: String,
     pub group: String,
+    /// Expand this file as an archive after download.
+    #[serde(default)]
+    pub archive: Option<ArchivePlan>,
+    /// Non-secret credential reference resolved at download time (e.g. "polypizza").
+    #[serde(default)]
+    pub auth: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,6 +193,10 @@ pub struct JobFile {
     pub group: String,
     pub status: String,
     pub error: Option<String>,
+    #[serde(default)]
+    pub archive: Option<ArchivePlan>,
+    #[serde(default)]
+    pub auth: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

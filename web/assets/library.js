@@ -16,14 +16,26 @@ const MAP_LABELS = {
   displacement: '置换 Displacement',
   metal: '金属度 Metalness',
   arm: 'ARM 打包贴图',
+  package: '完整贴图包',
+  source: '工程 / 源文件',
+  preview: '预览图',
+  emissive: '自发光 Emissive',
+  alpha: '透明度 Alpha',
+  spec: '高光 Specular',
+  bump: '凹凸 Bump',
 };
 
 const MODEL_LABELS = {
   gltf: 'glTF 2.0',
+  glb: 'glTF Binary',
   fbx: 'FBX',
   blend: 'Blender',
-  usd: 'USD',
+  usd: 'USD / USDZ',
+  obj: 'Wavefront OBJ',
+  mtl: 'MTL 材质',
 };
+
+const MODEL_PREVIEW_EXTS = ['gltf', 'glb', 'obj'];
 
 let localDrawerSeq = 0;
 
@@ -33,7 +45,7 @@ const PAGE_HTML = `
     <div>
       <div class="eyebrow">LOCAL LIBRARY</div>
       <h1>本地资产库</h1>
-      <p>已归档到本机的 PBR 贴图与 3D 模型。点击卡片可实时预览材质球或 glTF 模型、查看文件详情，并直接打开所在目录。</p>
+      <p>已归档到本机的 PBR 贴图与 3D 模型。点击卡片可实时预览材质球或 glTF / GLB / OBJ 模型、查看文件详情，并直接打开所在目录。</p>
     </div>
     <div class="page-actions">
       <button class="btn ghost small" id="verify-library-btn" data-lib-action="verify" type="button">${icon('shield', 15)} 校验文件</button>
@@ -281,7 +293,12 @@ export function updateLibraryView(ctx) {
 
 function isPreviewableSummary(item) {
   if (item.kind === 'texture') return IMAGE_EXTS.has(String(item.format || '').toLowerCase());
-  return ['gltf', 'glb'].includes(String(item.format || '').toLowerCase());
+  const fmt = String(item.format || '').toLowerCase();
+  if (MODEL_PREVIEW_EXTS.includes(fmt)) return true;
+  // ambientCG 模型归档的 format 是质量包 id（如 sq_png），解压后包含 OBJ/MTL。
+  if (/^(sq|hq|lq)_(png|jpg|jpeg)$/.test(fmt)) return true;
+  const groups = (item.groups || []).map((g) => String(g).toLowerCase());
+  return groups.includes('obj') || groups.includes('gltf');
 }
 
 function localCardHtml(item) {
@@ -324,9 +341,30 @@ function previewKindLocal(detail) {
     return files.some((f) => IMAGE_EXTS.has(extOf(f.rel_path))) ? 'texture' : null;
   }
   if (detail.kind === 'model') {
-    return files.some((f) => ['gltf', 'glb'].includes(extOf(f.rel_path))) ? 'model' : null;
+    return files.some((f) => MODEL_PREVIEW_EXTS.includes(extOf(f.rel_path))) ? 'model' : null;
   }
   return null;
+}
+
+function previewModelExt(detail) {
+  const files = detail?.files || [];
+  // Prefer self-contained GLB, then glTF, then OBJ.
+  for (const ext of ['glb', 'gltf', 'obj']) {
+    if (files.some((f) => extOf(f.rel_path) === ext)) return ext;
+  }
+  return '';
+}
+
+function previewModelBadge(detail) {
+  const ext = previewModelExt(detail);
+  return ext === 'glb' ? 'GLB · 实时预览' : (ext === 'gltf' ? 'glTF · 实时预览' : (ext === 'obj' ? 'OBJ · 实时预览' : '3D · 实时预览'));
+}
+
+function providerDisplayName(provider, ctxState) {
+  const info = (ctxState?.providersData?.active || []).find((p) => p.id === provider);
+  if (info?.name) return info.name;
+  const map = { polyhaven: 'Poly Haven', ambientcg: 'ambientCG', polypizza: 'Poly Pizza', sketchfab: 'Sketchfab' };
+  return map[String(provider || '').toLowerCase()] || String(provider || '未知来源');
 }
 
 function groupLabel(group, kind) {
@@ -339,17 +377,23 @@ function groupLabel(group, kind) {
 // from the file name (e.g. Armchair_01_nor_gl_1k.jpg -> 法线 (OpenGL)).
 function textureChannelLabel(file, kind) {
   if (kind !== 'model') return groupLabel(file.group, kind);
+  if (String(file.group || '').toLowerCase() === 'preview' || /(^|\/)preview(\.|_)/.test(String(file.rel_path || '').toLowerCase())) {
+    return MAP_LABELS.preview;
+  }
   const path = String(file.rel_path || '').toLowerCase();
-  if (/(^|[_\-])arm([_\-.]|$)/.test(path)) return MAP_LABELS.arm;
-  if (/(^|[_\-])nor_gl([_\-.]|$)/.test(path)) return MAP_LABELS.nor_gl;
-  if (/(^|[_\-])nor_dx([_\-.]|$)/.test(path)) return MAP_LABELS.nor_dx;
-  if (/(^|[_\-])normal([_\-.]|$)/.test(path)) return MAP_LABELS.nor_gl;
-  if (/(^|[_\-])diff(use)?([_\-.]|$)/.test(path)) return MAP_LABELS.diffuse;
-  if (/(^|[_\-])rough(ness)?([_\-.]|$)/.test(path)) return MAP_LABELS.rough;
-  if (/(^|[_\-])ao([_\-.]|$)/.test(path)) return MAP_LABELS.ao;
-  if (/(^|[_\-])metal(ness|_)?([_\-.]|$)/.test(path)) return MAP_LABELS.metal;
-  if (/(^|[_\-])disp(lacement)?([_\-.]|$)/.test(path)) return MAP_LABELS.displacement;
-  return '模型贴图';
+  if (/normalgl|nor_gl|normal_gl|normal[-_]opengl/.test(path)) return MAP_LABELS.nor_gl;
+  if (/normaldx|nor_dx|normal_dx|normal[-_]directx/.test(path)) return MAP_LABELS.nor_dx;
+  if (/ambientocclusion|ambient_occlusion|ambient-occlusion|occlusion|(^|[_\-])ao([_\-.]|$)/.test(path)) return MAP_LABELS.ao;
+  if (/roughness|rough/.test(path)) return MAP_LABELS.rough;
+  if (/metalness|metallic|metal/.test(path)) return MAP_LABELS.metal;
+  if (/displacement|disp|height/.test(path)) return MAP_LABELS.displacement;
+  if (/basecolor|base_color|albedo|diffuse|(^|[_\-])color([_\-.]|$)/.test(path)) return MAP_LABELS.diffuse;
+  if (/emissive|emission/.test(path)) return MAP_LABELS.emissive;
+  if (/opacity|alpha/.test(path)) return MAP_LABELS.alpha;
+  if (/specular|(^|[_\-])spec([_\-.]|$)/.test(path)) return MAP_LABELS.spec;
+  if (/bump/.test(path)) return MAP_LABELS.bump;
+  if (/normal/.test(path)) return MAP_LABELS.nor_gl;
+  return '内嵌贴图';
 }
 
 function dimensionsText(detail) {
@@ -398,26 +442,34 @@ function localDrawerHtml(col) {
   const isModel = d.kind === 'model';
   const imageFiles = (d.files || []).filter((f) => IMAGE_EXTS.has(extOf(f.rel_path)));
   const labelInitial = previewable
-    ? (isModel ? 'glTF · 实时预览' : 'PBR 材质球 · 实时预览')
+    ? (isModel ? previewModelBadge(d) : 'PBR 材质球 · 实时预览')
     : '静态封面';
 
+  const metaInfo = d.meta || {};
+  const providerName = providerDisplayName(d.provider, col.ctxState);
+  const licenseText = metaInfo.license || '见来源页面';
   const authors = d.authors?.length ? d.authors.join('、') : '—';
+  const popularityCell = metaInfo.likes != null
+    ? ['点赞 / 浏览', `${formatNumber(metaInfo.likes || 0)} / ${metaInfo.views != null ? formatNumber(metaInfo.views) : '—'}`]
+    : ['下载量', `${formatNumber(metaInfo.downloads || 0)} 次`];
   const metaCells = isModel
     ? [
         ['作者', authors],
         ['物理尺寸', dimensionsText(d)],
         ['面数', d.polycount ? `${formatInt(d.polycount)} 三角面` : '—'],
         ['最高贴图', maxResText(d)],
-        ['来源站点', 'Poly Haven (CC0)'],
-        ['下载量', `${formatNumber(d.meta?.downloads || 0)} 次`],
+        ['来源站点', providerName],
+        ['许可', licenseText],
+        popularityCell,
       ]
     : [
         ['作者', authors],
         ['物理尺寸', dimensionsText(d)],
         ['最高分辨率', d.max_resolution?.[0] ? `${Math.round(d.max_resolution[0] / 1024)}K（${formatInt(d.max_resolution[0])} px）` : '—'],
-        ['贴图通道', `${d.files.length} 个文件`],
-        ['来源站点', 'Poly Haven (CC0)'],
-        ['下载量', `${formatNumber(d.meta?.downloads || 0)} 次`],
+        ['文件数量', `${d.files.length} 个文件`],
+        ['来源站点', providerName],
+        ['许可', licenseText],
+        popularityCell,
       ];
 
   const channelStrip = imageFiles.length
@@ -442,7 +494,7 @@ function localDrawerHtml(col) {
 
   const formatNote = !previewable
     ? `<div class="detail-note">${icon('info', 15)}<span>${isModel
-        ? '该模型格式暂不支持浏览器实时预览。重新下载 glTF 版本后，即可在资产库内直接旋转查看模型与 PBR 材质。'
+        ? '该模型格式暂不支持浏览器实时预览（支持 glTF / GLB / OBJ）。可打开所在文件夹在 DCC 软件中查看，或重新下载可预览的格式。'
         : '该贴图格式无法被浏览器直接解码为材质球，可点击右侧「打开所在文件夹」在 DCC 软件中查看完整通道。'}</span></div>`
     : '';
 
@@ -473,7 +525,7 @@ function localDrawerHtml(col) {
         <h2>${esc(d.title)}</h2>
         <span class="local-pill">${icon('check', 12)} 已归档本地</span>
       </div>
-      <p class="drawer-desc">${esc(d.description || '该资源暂无描述。')}</p>
+      <p class="drawer-desc">${esc(d.description || metaInfo.attributes?.attribution || '该资源暂无描述。')}</p>
 
       <div class="local-spec-row">
         <span class="spec-pill accent">${esc(formatResolutionLabel(d.resolution))}</span>
@@ -515,7 +567,7 @@ function localDrawerHtml(col) {
             <thead><tr><th>文件</th><th>通道 / 格式</th><th class="col-size">大小</th><th class="col-md5">MD5</th></tr></thead>
             <tbody>
               ${d.files.map((f) => {
-                const linkable = IMAGE_EXTS.has(extOf(f.rel_path)) || ['gltf', 'glb'].includes(extOf(f.rel_path));
+                const linkable = IMAGE_EXTS.has(extOf(f.rel_path)) || ['gltf', 'glb', 'obj'].includes(extOf(f.rel_path));
                 const nameHtml = linkable
                   ? `<a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.rel_path)}</a>`
                   : `<span>${esc(f.rel_path)}</span>`;
@@ -695,11 +747,11 @@ async function mountLocalViewer(col, ctx) {
   shell.classList.add('is-loading');
   controlsEl?.classList.remove('hidden');
   hintEl?.classList.remove('hidden');
-  if (labelEl) labelEl.textContent = kind === 'model' ? 'glTF · 实时预览' : 'PBR 材质球 · 实时预览';
+  if (labelEl) labelEl.textContent = kind === 'model' ? previewModelBadge(d) : 'PBR 材质球 · 实时预览';
   host.innerHTML = `
     <div class="viewer-loader">
       <span class="spinner"></span>
-      <strong>${kind === 'model' ? '正在加载 glTF 模型…' : '正在装填 PBR 材质球…'}</strong>
+      <strong>${kind === 'model' ? '正在加载 3D 模型…' : '正在装填 PBR 材质球…'}</strong>
       <small>${kind === 'model' ? '解析网格、材质与贴图引用' : '加载漫反射、法线、粗糙度等贴图通道'}</small>
     </div>
     <div id="local-viewer-stage" class="viewer-stage"></div>`;
@@ -734,7 +786,7 @@ function renderViewerFallback(host, detail, errorMessage = null, canRetry = fals
   const msg = errorMessage
     ? `实时预览失败：${errorMessage}`
     : (detail.kind === 'model'
-      ? '该格式暂不支持浏览器实时预览，切换 glTF 版本后可在库内直接旋转查看。'
+      ? '该格式暂不支持浏览器实时预览（支持 glTF / GLB / OBJ），可在 DCC 软件中查看。'
       : '该格式无法在浏览器中解码为 PBR 材质球，可在 DCC 软件中查看完整通道。');
   const retry = canRetry && kind
     ? `<button class="mini-btn" data-local-action="retry-viewer" type="button">重试预览</button>`

@@ -50,6 +50,9 @@ const ICONS = {
   image:
     '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="m4.5 17 4.8-4.8 3.3 3.3 2.8-2.8 4.6 4.6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5.4l3.4 2"/>',
+  key: '<circle cx="8" cy="15.5" r="3.8"/><path d="m10.8 12.8 8.4-8.4"/><path d="m16 7.6 2.4 2.4"/><path d="m13.4 10.2 2 2"/>',
+  heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/>',
+  eye: '<path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/>',
 };
 
 export function icon(name, size = 18, cls = '') {
@@ -140,7 +143,9 @@ export function kindShort(kind) {
 }
 
 export function formatResolutionLabel(res = '') {
-  return String(res).toUpperCase();
+  const key = String(res).toLowerCase();
+  if (key === 'source') return '原始文件';
+  return key.toUpperCase();
 }
 
 const CATEGORY_ZH = {
@@ -192,6 +197,19 @@ const CATEGORY_ZH = {
   'collection: smugglers_cove': '合集 · 走私者海湾', 'collection: namaqualand': '合集 · 纳马夸兰',
   'collection: verdant_trail': '合集 · 翠绿小径', 'collection: moon': '合集 · 月球',
   'collection: pine_forest': '合集 · 松树林',
+  material: '材质', decal: '贴花', atlas: '图集', '3d-model': '3D 模型', substance: '智能材质',
+  'food & drink': '食物与饮品', clutter: '杂物', weapons: '武器', transport: '交通工具',
+  'furniture & decor': '家具与装饰', objects: '物品', nature: '自然', animals: '动物',
+  buildings: '建筑', 'people & characters': '人物与角色', 'scenes & levels': '场景与关卡', other: '其他',
+  'characters-creatures': '角色与生物', 'animals-pets': '动物与宠物', 'cars-vehicles': '汽车与载具',
+  'food-drink': '食物与饮品', 'furniture-home': '家具与家居', 'nature-plants': '自然与植物',
+  'science-technology': '科技', 'weapons-military': '武器与军事', 'art-abstract': '艺术与抽象',
+  'fashion-style': '时尚', 'places-scenes': '场景', 'sports-outdoors': '运动与户外',
+  'architecture': '建筑', 'electronics': '电子', 'misc': '其他',
+  apple: '苹果', fruit: '水果', sign: '标识', traffic: '交通', lowpoly: '低模', low_poly: '低模',
+  "low poly": '低模', 'game-ready': '游戏就绪', 'game ready': '游戏就绪', pbr: 'PBR',
+  ceramic: '陶瓷', porcelain: '瓷器', organic: '有机物', food: '食物', '3d': '3D',
+  'stylized': '风格化', stylized: '风格化', cartoon: '卡通', realistic: '写实',
 };
 
 export function categoryLabel(raw = '') {

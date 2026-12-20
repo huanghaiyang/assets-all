@@ -14,6 +14,7 @@ const state = {
   overview: null,
   settings: null,
   catalog: {
+    provider: 'polyhaven',
     kind: 'all',
     q: '',
     category: '',
@@ -100,6 +101,18 @@ function buildLocalIndex(items) {
     else map.set(key, [item]);
   }
   return map;
+}
+
+async function refreshProviders(showErrors = false) {
+  try {
+    const data = await api('/api/providers');
+    state.providersData = data;
+    updateSidebar();
+    return data;
+  } catch (err) {
+    if (showErrors) toast(err?.message || '读取来源信息失败', 'error');
+    throw err;
+  }
 }
 
 async function refreshOverview(showErrors = true) {
@@ -243,12 +256,16 @@ function updateSidebar() {
   const sourceText = document.getElementById('source-status-text');
   const sourceEl = document.getElementById('source-status');
   const catalog = state.overview?.catalog;
-  if (sourceText && catalog) {
-    const total = (catalog.textures || 0) + (catalog.models || 0);
-    if (total > 0) {
-      sourceText.textContent = `${formatInt(total)} 个 CC0 资产${catalog.stale ? ' · 离线缓存' : ''}`;
-    } else {
-      sourceText.textContent = 'CC0 · 已接入';
+  const activeProviders = state.providersData?.active || [];
+  if (sourceText) {
+    if (activeProviders.length) {
+      const ready = activeProviders.filter((p) => !p.requires_auth || p.auth_configured).length;
+      sourceText.textContent = `${activeProviders.length} 个来源已接入 · ${ready === activeProviders.length ? '全部就绪' : `${ready} 个凭证就绪`}`;
+    } else if (catalog) {
+      const total = (catalog.textures || 0) + (catalog.models || 0);
+      sourceText.textContent = total > 0
+        ? `${formatInt(total)} 个 CC0 资产${catalog.stale ? ' · 离线缓存' : ''}`
+        : 'CC0 · 已接入';
     }
   }
   if (sourceEl) sourceEl.classList.toggle('stale', Boolean(catalog?.stale));
@@ -475,6 +492,7 @@ const ctx = {
   state,
   navigate,
   refreshOverview,
+  refreshProviders,
   refreshJobs,
   reloadLibrary,
   onJobCreated,
@@ -503,7 +521,7 @@ async function boot() {
 
   // The local SQLite library responds almost instantly; loading it first makes
   // sure the discover cards already carry their "本地已有" badges on first paint.
-  await reloadLibrary().catch(() => {});
+  await Promise.allSettled([reloadLibrary(), refreshProviders(false)]);
   navigate(initialPage);
 
   refreshJobs();

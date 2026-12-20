@@ -2378,3 +2378,115 @@ img { max-width: 100%; }
     scroll-behavior: auto !important;
   }
 }
+/* --------------------------------------------------------------------------
+   Multi-source discovery · credentials · archive providers
+   -------------------------------------------------------------------------- */
+
+.source-tabs { display: flex; align-items: stretch; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.source-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px 8px 9px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.028);
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, transform 0.15s;
+}
+.source-tab:hover { border-color: var(--line-strong); background: rgba(255, 255, 255, 0.05); color: var(--text); }
+.source-tab.active {
+  border-color: rgba(246, 180, 90, 0.34);
+  background: linear-gradient(180deg, rgba(246, 180, 90, 0.16), rgba(246, 180, 90, 0.055));
+  color: var(--text);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.source-avatar {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-2);
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.source-tab.active .source-avatar {
+  background: linear-gradient(145deg, #ffd28a, #e99b3d);
+  color: #221406;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+.source-tab-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.source-tab-text strong { font-size: 13px; font-weight: 650; white-space: nowrap; }
+.source-tab-text small { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.source-auth-dot {
+  font-style: normal;
+  padding: 2px 6px;
+  border-radius: 99px;
+  border: 1px solid rgba(246, 180, 90, 0.28);
+  background: rgba(246, 180, 90, 0.12);
+  color: #ffd79c;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+.source-auth-note { margin-top: -2px; }
+.state-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 9px; }
+.map-grid.single { grid-template-columns: 1fr; }
+.panel-auth-warning {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(246, 180, 90, 0.24);
+  background: rgba(246, 180, 90, 0.08);
+  color: #f4cf9d;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.panel-auth-warning .icon { flex: none; color: var(--accent); }
+.panel-auth-warning span { flex: 1; min-width: 140px; }
+
+.status-badge.pending { color: #ffd79c; background: var(--accent-soft); border-color: rgba(246, 180, 90, 0.3); }
+.status-badge.pending i { background: var(--accent); }
+.provider-auth-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(246, 180, 90, 0.2);
+  background: rgba(246, 180, 90, 0.065);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.62;
+}
+.provider-auth-note .icon { flex: none; margin-top: 2px; color: var(--accent); }
+.provider-auth-note button { margin-left: 4px; }
+
+.credential-row { display: flex; flex-direction: column; gap: 8px; padding: 13px 0 2px; border-top: 1px solid rgba(255, 255, 255, 0.055); }
+.credential-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.credential-head strong { display: block; font-size: 13px; font-weight: 600; color: var(--text); }
+.credential-head span { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+.credential-input-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.credential-input-row .input { flex: 1; min-width: 180px; height: 34px; font-size: 12px; font-family: var(--font-mono); }
+.credential-input-row .btn { flex: none; }
+.credential-hint { margin: 0; font-size: 11px; line-height: 1.55; color: var(--muted); }
+.credential-hint a { color: #ffd79c; text-decoration: none; border-bottom: 1px dashed rgba(255, 215, 156, 0.4); }
+
+@media (max-width: 720px) {
+  .source-tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 3px; }
+  .source-tab { flex: none; }
+}

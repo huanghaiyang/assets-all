@@ -133,6 +133,46 @@ function paintSettings(root, ctx) {
         </div>
       </div>
 
+      <div class="settings-card">
+        <div class="settings-card-head">
+          <div class="settings-icon">${icon('key', 20)}</div>
+          <div>
+            <h3>来源账号与 API 凭证</h3>
+            <p>Poly Pizza 与 Sketchfab 需要账号凭证才能完整使用。凭证仅保存在本机配置文件中，接口不会回传明文。</p>
+          </div>
+        </div>
+        <div class="credential-row" data-credential="poly_pizza_api_key">
+          <div class="credential-head">
+            <div>
+              <strong>Poly Pizza API Key</strong>
+              <span>用于浏览低模目录、加载缩略图与下载 GLB 模型</span>
+            </div>
+            <span class="status-badge ${s.poly_pizza_configured ? 'completed' : 'pending'}"><i></i>${s.poly_pizza_configured ? '已配置' : '未配置'}</span>
+          </div>
+          <div class="credential-input-row">
+            <input class="input" type="password" data-credential-input="poly_pizza_api_key" placeholder="${s.poly_pizza_configured ? '已保存（输入新 Key 可替换）' : '粘贴 Poly Pizza API Key'}" autocomplete="off" spellcheck="false">
+            <button class="btn primary small" data-credential-save="poly_pizza_api_key" type="button">保存</button>
+            ${s.poly_pizza_configured ? `<button class="btn ghost small" data-credential-clear="poly_pizza_api_key" type="button">清除</button>` : ''}
+          </div>
+          <p class="credential-hint">在 <a href="https://poly.pizza/settings/api" target="_blank" rel="noopener">poly.pizza/settings/api</a> 创建免费 App 获取；也可通过环境变量 <code>POLY_PIZZA_API_KEY</code> 提供。</p>
+        </div>
+        <div class="credential-row" data-credential="sketchfab_api_token">
+          <div class="credential-head">
+            <div>
+              <strong>Sketchfab API Token</strong>
+              <span>用于下载 glTF / USDZ；浏览公开目录无需 Token</span>
+            </div>
+            <span class="status-badge ${s.sketchfab_configured ? 'completed' : 'pending'}"><i></i>${s.sketchfab_configured ? '已配置' : '未配置'}</span>
+          </div>
+          <div class="credential-input-row">
+            <input class="input" type="password" data-credential-input="sketchfab_api_token" placeholder="${s.sketchfab_configured ? '已保存（输入新 Token 可替换）' : '粘贴 Sketchfab API Token'}" autocomplete="off" spellcheck="false">
+            <button class="btn primary small" data-credential-save="sketchfab_api_token" type="button">保存</button>
+            ${s.sketchfab_configured ? `<button class="btn ghost small" data-credential-clear="sketchfab_api_token" type="button">清除</button>` : ''}
+          </div>
+          <p class="credential-hint">登录后在 <a href="https://sketchfab.com/settings/password" target="_blank" rel="noopener">sketchfab.com/settings/password</a> 复制 API Token；也可通过环境变量 <code>SKETCHFAB_API_TOKEN</code> 提供。</p>
+        </div>
+      </div>
+
       <div class="settings-card about-card">
         <div class="settings-card-head">
           <div class="settings-icon amber">${icon('sparkles', 20)}</div>
@@ -152,7 +192,7 @@ function paintSettings(root, ctx) {
           <div><span>运行平台</span><strong>${esc(s.platform)} / ${esc(s.arch)}</strong></div>
           <div><span>主目录</span><code>${esc(s.home)}</code></div>
         </div>
-        <p class="about-note">${icon('info', 14)} 素材来自 Poly Haven，遵循 CC0 1.0 公共领域许可；请始终遵守各来源站点的使用条款与下载频率限制。</p>
+        <p class="about-note">${icon('info', 14)} 素材来自 Poly Haven、ambientCG、Poly Pizza 与 Sketchfab，请始终遵守各来源站点的许可条款、署名要求与下载频率限制。</p>
       </div>
     </div>
   </section>`;
@@ -173,6 +213,28 @@ function paintSettings(root, ctx) {
       const value = Number(concBtn.dataset.concurrency);
       if (value === Number(s.max_concurrent_downloads)) return;
       await patchSettings(root, ctx, { max_concurrent_downloads: value }, `并发下载任务已调整为 ${value}`);
+      return;
+    }
+
+    const saveCredBtn = event.target.closest('[data-credential-save]');
+    if (saveCredBtn) {
+      const key = saveCredBtn.dataset.credentialSave;
+      const input = root.querySelector(`[data-credential-input="${key}"]`);
+      const value = (input?.value || '').trim();
+      if (!value) {
+        toast('请先粘贴要保存的凭证', 'error');
+        input?.focus();
+        return;
+      }
+      const label = key === 'poly_pizza_api_key' ? 'Poly Pizza API Key' : 'Sketchfab API Token';
+      await patchSettings(root, ctx, { [key]: value }, `${label} 已保存到本机配置`);
+      return;
+    }
+    const clearCredBtn = event.target.closest('[data-credential-clear]');
+    if (clearCredBtn) {
+      const key = clearCredBtn.dataset.credentialClear;
+      const label = key === 'poly_pizza_api_key' ? 'Poly Pizza API Key' : 'Sketchfab API Token';
+      await patchSettings(root, ctx, { [key]: '' }, `${label} 已清除`, { refreshOverview: false });
       return;
     }
 
@@ -201,11 +263,21 @@ function paintSettings(root, ctx) {
       const original = actionBtn.innerHTML;
       actionBtn.innerHTML = `<span class="btn-spinner"></span> 刷新中…`;
       try {
-        await api('/api/cache/refresh', { method: 'POST' });
+        const res = await api('/api/cache/refresh', { method: 'POST' });
         await ctx.refreshOverview(false);
+        await ctx.refreshProviders?.(false).catch(() => {});
         const fresh = await api('/api/settings');
         ctx.state.settings = fresh;
-        toast('来源目录已刷新', 'success');
+        const results = res?.results || [];
+        const failed = results.filter((r) => !r.ok);
+        if (!results.length) {
+          toast('来源目录已刷新', 'success');
+        } else if (failed.length) {
+          const names = failed.map((r) => r.provider).join('、');
+          toast(`已刷新 ${results.length - failed.length} / ${results.length} 个来源；${names} 暂未刷新（请检查凭证或网络）`, 'info', 5600);
+        } else {
+          toast(`全部 ${results.length} 个来源目录已刷新`, 'success');
+        }
         if (ctx.state.page === 'settings') paintSettings(root, ctx);
       } catch (err) {
         toast(err?.message || '刷新目录失败', 'error');
@@ -222,12 +294,13 @@ function paintSettings(root, ctx) {
   });
 }
 
-async function patchSettings(root, ctx, payload, successMessage) {
+async function patchSettings(root, ctx, payload, successMessage, { refreshOverview = true } = {}) {
   try {
     const updated = await api('/api/settings', { method: 'PATCH', body: payload });
     ctx.state.settings = updated;
     toast(successMessage, 'success');
-    await ctx.refreshOverview(false).catch(() => {});
+    if (refreshOverview) await ctx.refreshOverview(false).catch(() => {});
+    await ctx.refreshProviders?.(false).catch(() => {});
     if (ctx.state.page === 'settings') paintSettings(root, ctx);
   } catch (err) {
     toast(err?.message || '保存设置失败', 'error');

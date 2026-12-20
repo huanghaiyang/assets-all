@@ -1,4 +1,7 @@
+pub mod ambientcg;
 pub mod polyhaven;
+pub mod polypizza;
+pub mod sketchfab;
 
 use crate::models::*;
 use anyhow::{bail, Result};
@@ -41,8 +44,16 @@ impl ProviderRegistry {
     }
 
     pub fn list(&self) -> Vec<ProviderInfo> {
+        // Curated display order in the UI: flagship source first, then the
+        // other integrated sources in the order they were added.
+        const ORDER: &[&str] = &["polyhaven", "ambientcg", "polypizza", "sketchfab"];
         let mut items: Vec<ProviderInfo> = self.providers.values().map(|p| p.info()).collect();
-        items.sort_by(|a, b| a.name.cmp(&b.name));
+        items.sort_by_key(|info| {
+            ORDER
+                .iter()
+                .position(|id| info.id.as_str() == *id)
+                .unwrap_or(ORDER.len())
+        });
         items
     }
 }
@@ -95,6 +106,46 @@ pub fn sanitize_relative_path(input: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 
+/// Parse an ISO-like date/datetime string (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS...`)
+/// into a Unix timestamp (UTC). Returns `None` when the input cannot be parsed.
+pub fn parse_date_to_unix(input: &str) -> Option<i64> {
+    let text = input.trim();
+    if text.len() < 10 {
+        return None;
+    }
+    let date_part = &text[..10];
+    let mut parts = date_part.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: u32 = parts.next()?.parse().ok()?;
+    let day: u32 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || year < 1970 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let mut seconds = 0i64;
+    let rest = text.get(10..).unwrap_or("");
+    if let Some(time_part) = rest.trim_start_matches(['T', ' ']).split(['Z', '+', '.']).next() {
+        let mut t = time_part.split(':');
+        let hour: i64 = t.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let minute: i64 = t.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let second: i64 = t.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        if (0..=23).contains(&hour) && (0..=59).contains(&minute) && (0..=60).contains(&second) {
+            seconds = hour * 3600 + minute * 60 + second;
+        }
+    }
+    Some(days * 86_400 + seconds)
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = ((month as i64) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 pub fn filename_from_url(url: &str) -> Result<String> {
     let no_fragment = url.split('#').next().unwrap_or(url);
     let no_query = no_fragment.split('?').next().unwrap_or(no_fragment);
@@ -128,6 +179,17 @@ mod tests {
         assert!(sanitize_relative_path("C:\\Windows\\system.ini").is_err());
         assert!(sanitize_relative_path("CON.txt").is_err());
         assert!(sanitize_relative_path("a//b").is_err());
+    }
+
+    #[test]
+    fn parses_dates_to_unix() {
+        assert_eq!(parse_date_to_unix("1970-01-01"), Some(0));
+        assert_eq!(parse_date_to_unix("2026-12-19"), Some(1_797_638_400));
+        assert_eq!(
+            parse_date_to_unix("2015-09-23T20:26:25"),
+            Some(1_443_039_985)
+        );
+        assert_eq!(parse_date_to_unix("not-a-date"), None);
     }
 
     #[test]

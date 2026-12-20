@@ -1,69 +1,95 @@
 # PolyForge · PBR 贴图与 3D 资产工坊
 
-> 本地优先（local-first）的 PBR 贴图与 3D 建模资源采集、下载、归档与预览工作台。
-> **Rust + Axum + SQLite + Three.js**，单个可执行文件内嵌完整中文界面，首个来源站点：**Poly Haven（CC0）**。
+> 本地优先（local-first）的多来源 PBR 贴图与 3D 模型采集、下载、归档与预览工作台。
+> **Rust + Axum + SQLite + Three.js**，单个可执行文件内嵌完整中文界面，已接入 **Poly Haven、ambientCG、Poly Pizza、Sketchfab** 四个来源。
 
-PolyForge 把「逛素材站 → 挑选分辨率/格式/通道 → 断点续传下载 → MD5 校验 → 归档入库 → 本地实时预览」收拢到一条工具链里。所有数据、索引与素材都保存在本机，目录检索缓存与下载任务可离线查看；前端资源（包括 Three.js）全部本地提供，不依赖任何 CDN。
+PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断点续传或鉴权下载 → ZIP 自动解压 → MD5 校验 → 归档入库 → 本地实时预览」收拢到一条工具链里。所有数据、索引与素材都保存在本机；前端资源（包括 Three.js、OBJ/MTL 加载器）全部本地提供，不依赖任何 CDN。
 
 ---
 
 ## 界面预览
 
-| 发现资源 · 检索与分类 | 资产详情 · 精确配置下载 |
+| 发现资源 · 多来源切换与检索 | 资产详情 · 精确配置下载 |
 | --- | --- |
 | ![发现资源](docs/screenshots/discover.png) | ![资产详情](docs/screenshots/asset-drawer.png) |
-| **PBR 贴图材质球实时预览** | **glTF 模型实时预览** |
+| **PBR 贴图材质球实时预览（ambientCG）** | **OBJ/MTL 模型实时预览（ambientCG）** |
 | ![贴图预览](docs/screenshots/local-texture.png) | ![模型预览](docs/screenshots/local-model.png) |
 | **下载队列 · 实时进度** | **本地资产库** |
 | ![下载队列](docs/screenshots/downloads.png) | ![本地资产库](docs/screenshots/library.png) |
-| **来源站点 · 扩展契约** | **设置 · 存储与维护** |
+| **来源站点 · 四个已接入 Provider** | **设置 · 存储维护与来源凭证** |
 | ![来源站点](docs/screenshots/providers.png) | ![设置](docs/screenshots/settings.png) |
+
+---
+
+## 已接入来源
+
+| 来源 | 类型 | 访问凭证 | 许可 | 分发与归档方式 |
+| --- | --- | --- | --- | --- |
+| **Poly Haven** | PBR 贴图 + 3D 模型 | 公开，无需密钥 | CC0 1.0 | 逐文件清单下载；原生 glTF / FBX / Blender / USD 等模型包 |
+| **ambientCG** | PBR 贴图 + 3D 模型 | 公开 API v3，无需密钥 | CC0 1.0 | 整包 ZIP 下载并自动解压；模型包含 OBJ/MTL、贴图与工程文件 |
+| **Poly Pizza** | 低模 3D 模型 | 免费 API Key（`x-auth-token`） | 逐模型 CC0 / CC-BY 3.0 | 单文件 GLB 下载，可直接本地实时预览 |
+| **Sketchfab** | 社区 3D 模型 | 目录公开；下载需 API Token | 逐模型 CC 许可 | glTF ZIP（自动解压并实时预览）或 USDZ 原始包 |
+
+> 各站点目录数量会随时间变化。当前实测目录：Poly Haven 877 张贴图 / 522 个模型；ambientCG 2,265 张贴图（材质 / 贴花 / 图集 / 地形）/ 34 个模型；Sketchfab 120 个按点赞排序的可下载模型。Poly Pizza 目录与下载需要配置自己的 API Key。
 
 ---
 
 ## 功能特性
 
-### 发现资源（当前来源：Poly Haven）
-- 同步 Poly Haven 公开目录：**877 张贴图 / 522 个模型 / 1,399 项资产**（实时统计，实际数量以来源为准）。
-- 关键词搜索、类型筛选（全部 / PBR 贴图 / 3D 模型）、分类筛选（90 个分类，已本地化为中文）、热门 / 最新 / 名称排序。
-- 目录缓存在内存与磁盘（`data/cache/catalog_polyhaven_*.json`），超过缓存时长自动刷新，也可手动刷新；来源不可用时回退到离线缓存并给出提示。
-- 卡片展示缩略图、类型、最高分辨率、本地是否已有、下载量与作者。
+### 发现资源（多来源）
+- 发现页顶部以**来源标签页**切换 Poly Haven / ambientCG / Poly Pizza / Sketchfab，展示每个来源的许可、支持类型（贴图 / 模型）与凭证状态；需要凭证但未配置的来源会标注「待配置」并给出说明。
+- **Poly Haven**：公开目录同步，支持关键词搜索、类型筛选、90 个本地化中文分类、热门 / 最新 / 名称排序。
+- **ambientCG**：通过公开 API v3 拉取材质、贴花、图集、地形贴图与 3D 模型目录（每页 250 条、最多 4 页并发、失败自动重试）；分类与标签已本地化为中文（如 材质 / 木材 / 石材 / 金属 / 瓷砖 / 沥青…）。
+- **Poly Pizza**：按 12 个分类拉取低模精选目录；未配置 API Key 时给出清晰的中文错误态与「前往设置填写」入口，缩略图由后端代理携带凭证加载。
+- **Sketchfab**：匿名调用公开搜索 API，按点赞数拉取可下载模型；目录浏览无需 Token，下载时才需要配置 Token。
+- 目录缓存在内存与磁盘（`data/cache/catalog_<provider>_{textures,models}.json`），超过缓存时长自动刷新，也可在顶部「刷新目录」或设置页手动刷新当前 / 全部来源；来源暂不可用时回退到离线缓存并提示。
+- 卡片展示缩略图、类型、最高分辨率、本地是否已有、下载量 / 点赞 / 浏览量与作者；不同来源按各自字段展示，不伪造缺失数据。
 
 ### 精确配置下载
-- **PBR 贴图**：选择分辨率（1K / 2K / 4K / 8K / 16K，按资产可用项）、文件格式（JPG / PNG / EXR 等来源实际提供的格式）与贴图通道（漫反射 Diffuse、OpenGL/DirectX 法线、粗糙度 Roughness、AO、Displacement、ARM 打包等）；提供「推荐组合 / 全选 / 自定义」，打开资产详情时默认选中 **4K · PNG 并勾选全部可用通道**（若该资产缺少 4K 或 PNG 会按可用项自动回退）。
-- **3D 模型**：选择分辨率与格式（**glTF 2.0** 推荐、FBX、Blender、USD），实时显示文件数量与体积。
-- 实时估算下载体积与文件数，并提示本地已有同版本会走原子替换。
-- 提交前即可看到最终落盘目录；提交后任务进入后台队列，可跳转查看进度。
+- **PBR 贴图（Poly Haven / ambientCG）**：
+  - 选择分辨率（1K / 2K / 4K / 8K / 16K 等，按资产实际可用项）与文件格式（各来源实际提供的格式，如 JPG / PNG）；
+  - 选择贴图通道（漫反射 Diffuse、OpenGL/DirectX 法线、粗糙度 Roughness、AO、Displacement、Metalness、ARM 打包等）；
+  - 打开资产详情时**默认选中 4K · PNG 并勾选全部可用通道**（若该资产缺少 4K 或 PNG 会按可用项自动回退）；ambientCG 以整包 ZIP 分发，因此勾选唯一可用项「完整贴图包 · 全部通道（ZIP）」。
+  - 提供「推荐组合 / 全选」快捷操作，实时估算下载体积与文件数。
+- **3D 模型**：按来源展示模型格式与文件清单。Poly Haven 提供 glTF 2.0（推荐）/ FBX / Blender / USD；ambientCG 提供 `SQ / HQ / LQ × PNG / JPG` 组合的整包 ZIP；Poly Pizza 为单文件 GLB；Sketchfab 为 glTF（推荐）或 USDZ 原始下载包。
+- 实时估算下载体积与文件数，并提示本地已有同版本会走原子替换；提交前即可看到最终落盘目录，提交后任务进入后台队列。
+- 未配置凭证的来源（Poly Pizza / Sketchfab 下载）会在抽屉内显示黄色提示与「前往设置」按钮，不会静默失败。
 
-### 下载引擎
+### 下载引擎与 ZIP 解压
 - 持久化下载队列（SQLite），支持并发上限动态调整（界面 1–4，`config.json` 允许 1–6）。
 - 基于 HTTP **Range 断点续传**、失败自动重试、流式 **MD5** 校验、文件大小校验。
-- 实时进度、速度、当前文件、已完成文件数；支持取消、失败重试、清理已结束记录。
-- 取消「校验与归档」阶段会返回冲突提示，避免破坏正在提交的资产。
-- 应用重启时会把未完成任务安全标记为中断，可手动重试。
+- 实时进度、速度、当前文件、已完成文件数；支持取消、失败重试、清理已结束记录；应用重启时会把未完成任务安全标记为中断。
+- **安全 ZIP 解压**（ambientCG、Sketchfab glTF）：先下载到 `.part` 并校验 MD5，再在暂存目录内解压；拒绝 `..` / 绝对路径等 zip-slip 路径，过滤隐藏文件与 `__MACOSX`，按扩展名保留模型 / 贴图 / 工程文件，成功提交后删除临时压缩包。
+- **归档通道自动识别**：按文件名推断贴图通道分组（`diffuse / nor_gl / nor_dx / ao / rough / metal / displacement / emissive / alpha / spec / bump / preview / gltf / obj / fbx / blend / usd / mtl / source`），本地库据此选择 PBR 预览贴图与文件标签。
+- **来源凭证注入**：Poly Pizza 的目录请求、缩略图代理与下载任务统一注入 `x-auth-token`；Sketchfab 在请求下载链接时使用 `Authorization: Token <token>`（由 API 返回临时下载地址，不落入日志）。
 
 ### 原子归档与本地资产库
-- 下载完成后在 `library/.staging/` 完成校验，再原子提交到正式目录，避免半成品污染资产库。
+- 下载完成后在 `library/.staging/` 完成校验与解压，再原子提交到正式目录，避免半成品污染资产库。
 - 统一目录规范与离线元数据：
   ```
   library/<provider>/<textures|models>/<asset_id>/<resolution>_<format>/
-  ├─ <原始贴图 / 模型及依赖文件...>
+  ├─ <原始贴图 / 模型及依赖文件 / 解压后的完整包>
   ├─ cover.<webp|jpg|png>
   └─ polyforge.asset.json
   ```
-- SQLite 登记资产索引（`data/polyforge.db`），支持搜索、类型筛选、排序（最近下载 / 名称 / 占用空间）、导出 JSON 清单、打开所在文件夹、删除资产（带确认）。
+  例如 `library/ambientcg/models/3DApple001/1k_sq_png/` 下包含 `*.obj`、`*.mtl`、`*.blend`、`*.usdc`、`*_Color.png`、`*_NormalGL.png`、`*_NormalDX.png`、`*_AmbientOcclusion.png` 与预览图。
+- SQLite 登记资产索引（`data/polyforge.db`），支持搜索、来源 / 类型筛选、排序（最近下载 / 名称 / 占用空间）、导出 JSON 清单、打开所在文件夹、删除资产（带确认）。
 - 完整性校验：逐个检查本地目录、文件是否存在、大小是否与索引一致，输出校验报告。
-- 文件明细表展示相对路径、通道 / 格式、大小与 MD5。
+- 文件明细表展示相对路径、通道 / 格式、大小与 MD5；本地资产详情展示来源站点、许可、实际作者、点赞 / 浏览 / 下载量等元信息。
 
 ### 本地实时预览（Three.js 0.170，本地内置）
-- **PBR 贴图**：实时材质球，支持 Diffuse（sRGB）、Normal（优先 OpenGL，自动回退 DirectX）、Roughness、Metalness、AO、ARM 打包贴图与 Displacement，重复平铺 2×2。
-- **3D 模型**：使用 `GLTFLoader` 直接读取 `/raw/...` 下的 glTF 与相对引用的 `.bin` / 贴图，`RoomEnvironment` 环境光 + 三点补光 + `OrbitControls`。
-- 支持自动旋转开关、模型线框模式、重置视角；不可预览格式自动回退为静态封面并说明原因。
+- **PBR 贴图材质球**：支持 Diffuse（sRGB）、Normal（优先 OpenGL，自动回退 DirectX）、Roughness、Metalness、AO、ARM 打包与 Displacement，重复平铺 2×2；ambientCG 解压包可直接按文件名映射到对应通道。
+- **3D 模型**：
+  - glTF / GLB：使用 `GLTFLoader` 读取 `/raw/...` 下的 glTF 与相对引用的 `.bin` / 贴图（Poly Haven、Poly Pizza）；
+  - OBJ / MTL：使用本地 `OBJLoader` + `MTLLoader`，自动查找同目录 `.mtl` 与贴图，并把 MTL 材质转换为 `MeshStandardMaterial`（Diffuse、NormalGL/DX、Roughness、Metalness、AO、Emissive、Alpha），ambientCG 模型可直接实时预览；
+  - `RoomEnvironment` 环境光 + 三点补光 + `OrbitControls`，支持自动旋转、线框模式、重置视角；不能预览的格式（如 USDZ）回退为静态封面并说明原因。
+- 本地贴图 / 模型抽屉展示概览、可预览贴图通道缩略图、文件清单与大小。
 
 ### 来源站点与可扩展架构
 - 统一 `AssetProvider` trait 隔离不同来源，目录缓存、下载队列、SQLite 索引、本地预览与工作台页面全部与来源无关。
-- 「来源站点」页展示已接入的 Poly Haven、统一采集管线五步流程、规划中的 ambientCG / Poly Pizza / Sketchfab，以及扩展契约代码片段。
-- 新增来源只需实现一个 Provider 并注册到 `ProviderRegistry`。
+- 「来源站点」页动态展示四个已接入 Provider 的状态徽章、许可、类型数、访问凭证、素材许可、能力清单与官网链接；下方保留统一采集管线五步流程、「更多来源持续扩展中」扩展卡与 `AssetProvider` 契约代码片段。
+- 侧边栏实时展示「4 个来源已接入 · N 个凭证就绪」。
+- 新增来源只需实现一个 Provider 并注册到 `ProviderRegistry`，无需改动目录、下载、归档与预览层。
 
 ---
 
@@ -99,7 +125,12 @@ $env:TEMP = "D:\sgames\assets-all\.tmp"; $env:TMP = $env:TEMP
 cargo build --release
 .\target\release\polyforge.exe --home D:\sgames\assets-all
 ```
-默认启动后访问 **http://127.0.0.1:8787**。首次打开会后台同步 Poly Haven 目录，并在「发现资源」页展示。
+默认启动后访问 **http://127.0.0.1:8787**。首次打开会后台同步各来源目录（需凭证的来源在配置凭证后同步），并在「发现资源」页展示。
+
+### 来源账号与 API 凭证
+- **Poly Pizza**：在 [poly.pizza/settings/api](https://poly.pizza/settings/api) 创建免费 App 获取 API Key，粘贴到「设置 → 来源账号与 API 凭证」，或设置环境变量 `POLY_PIZZA_API_KEY`。
+- **Sketchfab**：在 [sketchfab.com/settings/password](https://sketchfab.com/settings/password) 复制 API Token，粘贴到「设置 → 来源账号与 API 凭证」，或设置环境变量 `SKETCHFAB_API_TOKEN`（兼容 `SKETCHFAB_TOKEN`）。
+- 凭证只保存在本机 `config.json`，设置接口 **不会回显明文**（仅返回是否已配置）；清除后回退到环境变量（若设置了）。凭证保存 / 清除后立即生效，无需重启。
 
 ### 命令行参数与环境变量
 
@@ -111,6 +142,8 @@ cargo build --release
 | `--no-open` | 关闭 | 启动后不自动打开浏览器 |
 | `POLYFORGE_HOME` | — | 未传 `--home` 时的主目录环境变量 |
 | `RUST_LOG` | `polyforge=info` | 日志过滤级别，如 `polyforge=debug` |
+| `POLY_PIZZA_API_KEY` | — | Poly Pizza API Key；`config.json` 中未配置时使用 |
+| `SKETCHFAB_API_TOKEN` / `SKETCHFAB_TOKEN` | — | Sketchfab API Token；`config.json` 中未配置时使用 |
 
 ### 配置文件 `config.json`
 首次启动自动生成，也可在「设置」页在线修改并立即生效：
@@ -120,7 +153,9 @@ cargo build --release
   "max_concurrent_downloads": 2,
   "catalog_cache_hours": 6,
   "library_dir": null,
-  "auto_open_browser": true
+  "auto_open_browser": true,
+  "poly_pizza_api_key": null,
+  "sketchfab_api_token": null
 }
 ```
 
@@ -130,6 +165,8 @@ cargo build --release
 | `catalog_cache_hours` | 目录缓存有效时长（小时），过期后自动刷新 |
 | `library_dir` | 可选；自定义资产库目录（相对路径按主目录解析），默认 `<home>/library` |
 | `auto_open_browser` | 启动后是否自动打开默认浏览器 |
+| `poly_pizza_api_key` | 可选；Poly Pizza API Key（明文保存在本机配置中） |
+| `sketchfab_api_token` | 可选；Sketchfab API Token（明文保存在本机配置中） |
 
 ---
 
@@ -140,38 +177,41 @@ assets-all/
 ├─ Cargo.toml / Cargo.lock
 ├─ README.md
 ├─ start.ps1 / start.bat          # 一键启动脚本
-├─ config.json                    # 运行时生成
+├─ config.json                    # 运行时生成（含本地凭证，不入库）
 ├─ src/
 │  ├─ main.rs                     # CLI 解析、日志、启动 Axum 与浏览器
 │  ├─ lib.rs                      # 模块导出
-│  ├─ api.rs                      # REST API、静态资源回退、应用装配
-│  ├─ config.rs                   # 配置与目录解析
-│  ├─ models.rs                   # 统一资产/文件清单/任务/库模型
+│  ├─ api.rs                      # REST API、凭证不回显、图片代理、应用装配
+│  ├─ config.rs                   # 配置、环境变量凭证与目录解析
+│  ├─ models.rs                   # 统一资产/文件清单/任务/库模型（含 ZIP 归档与鉴权字段）
 │  ├─ providers/
-│  │  ├─ mod.rs                   # AssetProvider trait 与 ProviderRegistry
-│  │  └─ polyhaven.rs             # Poly Haven 适配器（目录/文件清单/下载解析）
-│  ├─ catalog.rs                  # 目录缓存、搜索、筛选、排序、分面统计
-│  ├─ downloads.rs                # 下载队列、并发闸门、Range 续传、重试、MD5、归档
+│  │  ├─ mod.rs                   # AssetProvider trait、ProviderRegistry、固定展示顺序
+│  │  ├─ polyhaven.rs             # Poly Haven 适配器
+│  │  ├─ ambientcg.rs             # ambientCG v3 适配器（分页并发、重试、ZIP 下载）
+│  │  ├─ polypizza.rs             # Poly Pizza v1.1 适配器（API Key、GLB 下载）
+│  │  └─ sketchfab.rs             # Sketchfab v3 适配器（公开目录、Token 换下载链接）
+│  ├─ catalog.rs                  # 目录缓存、搜索、筛选、排序、分面统计、按来源刷新
+│  ├─ downloads.rs                # 下载队列、并发闸门、Range 续传、重试、MD5、ZIP 安全解压、归档
 │  ├─ library.rs                  # 本地库视图、文件列目录、封面与原始文件访问
-│  ├─ db.rs                       # SQLite 持久化（任务与本地资产索引）
+│  ├─ db.rs                       # SQLite 持久化（任务、任务文件归档/鉴权列、本地资产索引）
 │  └─ error.rs                    # 统一 API 错误
 ├─ web/
 │  ├─ index.html                  # 工作台骨架 + importmap
 │  ├─ assets/
-│  │  ├─ app.css                  # 深色石墨 + 琥珀/青色主题、响应式样式
-│  │  ├─ app.js                   # 状态、hash 路由、轮询、抽屉/弹窗、全局搜索
+│  │  ├─ app.css                  # 深色石墨 + 琥珀/青色主题、来源标签、凭证卡片、响应式样式
+│  │  ├─ app.js                   # 状态、hash 路由、轮询、抽屉/弹窗、全局搜索、来源状态
 │  │  ├─ api.js / ui.js           # API 封装与通用 UI 工具
-│  │  ├─ discover.js              # 发现页、资产抽屉、下载配置
+│  │  ├─ discover.js              # 多来源发现页、来源标签、资产抽屉、按来源下载配置
 │  │  ├─ downloads.js             # 下载队列页
-│  │  ├─ library.js               # 本地资产库、详情抽屉、校验
-│  │  ├─ viewer.js                # Three.js PBR 材质球与 glTF 预览
-│  │  ├─ providers.js             # 来源站点页
-│  │  └─ settings.js              # 设置页
-│  └─ vendor/three/               # three@0.170.0 本地文件（含 LICENSE）
+│  │  ├─ library.js               # 本地资产库、详情抽屉、通道识别、校验
+│  │  ├─ viewer.js                # Three.js PBR 材质球、glTF/GLB 与 OBJ/MTL 预览
+│  │  ├─ providers.js             # 来源站点页（动态 Provider 卡片、管线、扩展契约）
+│  │  └─ settings.js              # 设置页（存储/缓存/维护/来源凭证）
+│  └─ vendor/three/               # three@0.170.0 本地文件（含 GLTFLoader、OBJLoader、MTLLoader 等）
 ├─ docs/screenshots/              # 界面截图
 ├─ data/                          # 运行时生成：SQLite 与目录缓存
 │  ├─ polyforge.db
-│  └─ cache/catalog_polyhaven_{textures,models}.json
+│  └─ cache/catalog_<provider>_{textures,models}.json
 ├─ library/                       # 运行时生成：已归档资产
 │  └─ <provider>/<textures|models>/<asset_id>/<resolution>_<format>/
 └─ .tmp/                          # 本地日志、临时文件、测试产物（已 gitignore）
@@ -184,31 +224,34 @@ assets-all/
 ## 架构总览
 
 ```text
-┌──────────────────────────────────────────────────────────────┐
-│  浏览器工作台（中文界面，原生 ES Modules + Three.js 本地资源） │
-│  发现资源 │ 下载队列 │ 本地资产库 │ 来源站点 │ 设置            │
-└───────────────────────────┬──────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│ 浏览器工作台（中文界面，原生 ES Modules + Three.js 本地资源）       │
+│ 发现资源 │ 下载任务 │ 本地资产库 │ 来源站点 │ 设置                   │
+└───────────────────────────┬──────────────────────────────────────┘
                             │ REST /api/*（同源，本地 127.0.0.1）
-┌───────────────────────────▼──────────────────────────────────┐
-│                     Axum 本地服务（Rust）                      │
-│                                                              │
-│  CatalogService ──► ProviderRegistry ──► AssetProvider trait  │
-│       │                    │                    │             │
-│       │                    │                    └─ PolyHavenProvider
-│       ▼                    ▼                                  │
-│  目录内存+磁盘缓存      DownloadManager                         │
-│                       （并发闸门 / 队列 / Range 续传 /        │
-│                        重试 / 流式 MD5 / 取消）                 │
-│                            │                                 │
-│                            ▼                                 │
-│                      Library（.staging 原子提交）              │
-│                            │                                 │
-│                            ▼                                 │
-│              SQLite（polyforge.db） + 本地文件系统             │
-└──────────────────────────────────────────────────────────────┘
+┌───────────────────────────▼──────────────────────────────────────┐
+│                     Axum 本地服务（Rust）                          │
+│                                                                  │
+│  CatalogService ──► ProviderRegistry ──► AssetProvider trait      │
+│       │                    │                  │                   │
+│       │                    │                  ├─ PolyHavenProvider │
+│       │                    │                  ├─ AmbientCgProvider │
+│       │                    │                  ├─ PolyPizzaProvider │
+│       │                    │                  └─ SketchfabProvider │
+│       ▼                    ▼                                      │
+│  目录内存+磁盘缓存      DownloadManager                             │
+│                       （并发闸门 / 队列 / Range 续传 /             │
+│                        重试 / 流式 MD5 / 鉴权头 / ZIP 解压 / 取消） │
+│                            │                                     │
+│                            ▼                                     │
+│                      Library（.staging 原子提交）                  │
+│                            │                                     │
+│                            ▼                                     │
+│              SQLite（polyforge.db） + 本地文件系统                 │
+└──────────────────────────────────────────────────────────────────┘
 ```
 
-**下载归档流程**：`POST /api/downloads` 创建任务 → 入队等待并发槽位 → 在 `library/.staging/<job_id>/` 逐文件 Range 下载并流式 MD5 → 失败自动重试 → 校验文件大小与 MD5 → 生成 `cover.*` 与 `polyforge.asset.json` → 原子移动/替换到正式资产目录 → 写入 SQLite 本地库 → 前端轮询到 `completed` 后刷新概览与本地库。
+**下载归档流程**：`POST /api/downloads` 创建任务 → 入队等待并发槽位 → 在 `library/.staging/<job_id>/` 下载（逐文件 Range 续传或单包 ZIP，必要时注入来源鉴权头）并流式 MD5 → 失败自动重试 → 校验大小与 MD5 → 如声明了归档计划则安全解压并识别通道 → 生成 `cover.*` 与 `polyforge.asset.json` → 原子移动/替换到正式资产目录 → 写入 SQLite 本地库 → 前端轮询到 `completed` 后刷新概览与本地库。
 
 ---
 
@@ -216,7 +259,7 @@ assets-all/
 
 新增站点只需三步：
 
-1. 在 `src/providers/` 下新建模块（例如 `ambientcg.rs`），实现 `AssetProvider`：
+1. 在 `src/providers/` 下新建模块（例如 `opengameart.rs`），实现 `AssetProvider`：
 
 ```rust
 use async_trait::async_trait;
@@ -224,24 +267,24 @@ use anyhow::Result;
 use crate::models::*;
 use crate::providers::AssetProvider;
 
-pub struct AmbientCgProvider { /* HTTP client 等 */ }
+pub struct OpenGameArtProvider { /* HTTP client、凭证等 */ }
 
 #[async_trait]
-impl AssetProvider for AmbientCgProvider {
-    fn info(&self) -> ProviderInfo { /* id/name/description/license/homepage/kinds/features */ }
+impl AssetProvider for OpenGameArtProvider {
+    fn info(&self) -> ProviderInfo { /* id/name/description/license/homepage/kinds/features/auth */ }
 
     async fn fetch_catalog(&self, kind: AssetKind) -> Result<Vec<AssetSummary>> { /* 抓取并映射为标准资产摘要 */ }
 
     async fn fetch_file_catalog(&self, asset_id: &str, kind: AssetKind) -> Result<FileCatalog> { /* 分辨率 → 文件组 → 格式选项 */ }
 
-    async fn resolve_download(&self, req: &ResolveRequest) -> Result<ResolvedDownload> { /* 展开为带 URL/size/md5/group 的最终文件列表 */ }
+    async fn resolve_download(&self, req: &ResolveRequest) -> Result<ResolvedDownload> { /* 展开为带 URL/size/md5/group/archive/auth 的最终文件列表 */ }
 }
 ```
 
-2. 在 `src/providers/mod.rs` 中 `pub mod ambientcg;`。
-3. 在 `src/api.rs` 的 `build_state` 中注册：`registry.register(Arc::new(AmbientCgProvider::new(...)));`。
+2. 在 `src/providers/mod.rs` 中 `pub mod opengameart;`，并把来源 id 加入 `ORDER` 展示顺序。
+3. 在 `src/api.rs` 的 `build_state` 中注册：`registry.register(Arc::new(OpenGameArtProvider::new(...)));`；如需新凭证，在 `config.rs` / `api.rs` 增加配置字段并在前端 `settings.js` 添加入口。
 
-目录缓存、搜索/分面、下载队列、断点续传与 MD5、原子归档、SQLite 索引、本地预览与工作台页面会自动复用。来源站点页中的规划项来自 `ProviderInfo` 与统一返回结构，也可按需扩展。
+目录缓存、搜索/分面、下载队列、断点续传与 MD5、ZIP 解压、原子归档、SQLite 索引、本地预览与工作台页面会自动复用。需要 ZIP 整包下载时，在 `ResolvedFile.archive` 中提供 `keep_extensions` 等 `ArchivePlan` 即可由下载引擎自动解压。
 
 ---
 
@@ -250,11 +293,12 @@ impl AssetProvider for AmbientCgProvider {
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/health` | 健康检查（名称、版本、PID） |
-| `GET` | `/api/overview` | 总览：目录数量、缓存状态、本地库统计、并发上限 |
-| `GET` | `/api/providers` | 已接入来源与规划中来源 |
-| `GET` | `/api/catalog?provider=polyhaven&kind=all&q=&category=&sort=popular&page=1&page_size=48` | 目录检索、分面统计与分页 |
-| `POST` | `/api/cache/refresh` | 强制刷新来源目录缓存 |
+| `GET` | `/api/overview?provider=<id>` | 总览：全局或指定来源的目录数量、缓存状态、本地库统计、并发上限、凭证状态 |
+| `GET` | `/api/providers` | 已接入来源（固定顺序）与扩展规划 |
+| `GET` | `/api/catalog?provider=ambientcg&kind=all&q=&category=&sort=popular&page=1&page_size=48` | 目录检索、分面统计与分页 |
+| `POST` | `/api/cache/refresh?provider=<id>` | 强制刷新指定来源目录；省略 `provider` 时刷新全部来源 |
 | `GET` | `/api/providers/{provider}/assets/{id}/files?kind=texture\|model` | 资产的文件清单（分辨率/格式/通道/大小） |
+| `GET` | `/api/providers/{provider}/image?url=...` | 来源图片代理（当前仅对 Poly Pizza 的 `poly.pizza` 及子域开放，携带 API Key） |
 | `POST` | `/api/downloads` | 创建下载任务（见下方示例） |
 | `GET` | `/api/downloads` / `/api/downloads/{id}` | 任务列表 / 单任务详情 |
 | `POST` | `/api/downloads/{id}/cancel` / `retry` | 取消 / 重试任务 |
@@ -268,18 +312,29 @@ impl AssetProvider for AmbientCgProvider {
 | `DELETE` | `/api/library/{id}` | 删除本地资产目录与索引记录 |
 | `POST` | `/api/library/verify` | 校验本地资产完整性 |
 | `GET` | `/api/library/export` | 导出本地库清单 JSON |
-| `GET` / `PATCH` | `/api/settings` | 读取 / 修改运行配置 |
+| `GET` / `PATCH` | `/api/settings` | 读取 / 修改运行配置与来源凭证（GET 不回显明文凭证） |
 | `POST` | `/api/system/open` | 打开 `library` / `data` / `home` 目录 |
 
-创建下载任务示例：
+创建下载任务示例（ambientCG 整包 ZIP，默认 4K PNG）：
+
 ```json
 POST /api/downloads
 {
-  "provider": "polyhaven",
-  "asset_id": "plywood",
-  "resolution": "1k",
-  "format": "jpg",
-  "groups": ["diffuse", "nor_gl", "rough", "ao", "displacement"]
+  "provider": "ambientcg",
+  "asset_id": "Concrete034",
+  "resolution": "4k",
+  "format": "png",
+  "groups": ["package"]
+}
+```
+
+修改凭证示例（发送 `null` 或空字符串即清除）：
+
+```json
+PATCH /api/settings
+{
+  "poly_pizza_api_key": "your-poly-pizza-api-key",
+  "sketchfab_api_token": "your-sketchfab-api-token"
 }
 ```
 
@@ -291,7 +346,8 @@ POST /api/downloads
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:TEMP = "D:\sgames\assets-all\.tmp"; $env:TMP = $env:TEMP
 
-cargo test --lib        # 8 个单元测试：路径安全、文件名解析、目录筛选/排序/分页、MD5 等
+cargo test --lib        # 15 个单元测试：路径安全、日期解析、URL 文件名解析、Poly Haven 目录/下载解析、
+                        # ambientCG 分辨率-格式-质量解析与 ZIP 下载解析、Poly Pizza 模型解析/slug、Sketchfab 搜索项解析等
 cargo build --release
 ```
 
@@ -303,18 +359,26 @@ Get-ChildItem web\assets\*.js | ForEach-Object {
 ```
 
 ### 已验证的关键路径
-- Poly Haven 目录真实同步：贴图 877、模型 522、合计 1,399 项，缓存 2 个 JSON 文件。
-- 真实贴图下载：`rock_boulder_dry` 1K JPG 三通道（Diffuse / Normal GL / Roughness），流式 MD5 与大小校验通过并归档。
-- 真实模型下载：`ArmChair_01` 1K glTF 文件包（`.gltf` + `.bin` + 3 张贴图），校验通过并归档；`/raw/` 正确解析相对资源引用。
-- 真实浏览器（Chromium 1440×1000）交互与截图验证：发现页、搜索、分类、类型切换、资产抽屉配置联动、下载队列、本地资产库、PBR 材质球与 glTF 实时预览（含线框与重置视角）、完整性校验弹窗、来源站点页、设置页并发修改持久化。
-- 内置浏览器（BUA）AX 快照验证通过；因 BUA 视口为 0×0 无法截图，视觉验收改用本机 Chromium 无头模式完成。
+- **Poly Haven**：目录真实同步（贴图 877、模型 522、合计 1,399）；`rock_boulder_dry` 1K JPG 三通道与 `ArmChair_01` 1K glTF（`.gltf` + `.bin` + 贴图）真实下载、校验并归档；PBR 材质球与 glTF 实时预览通过。
+- **ambientCG**：公开 API v3 真实全量目录刷新（约 17 秒，贴图 2,265 / 模型 34 / 合计 2,299）；`Concrete034` 文件清单返回 1K/2K/4K/8K/12K/16K 的 PNG/JPG 整包；`Wood066` 1K PNG ZIP 真实下载并解压 10 个文件，PBR 材质球按通道渲染正常；`3DApple001` 1K `SQ_PNG` ZIP 真实下载并解压 9 个文件（obj/mtl/blend/usdc/Color/NormalGL/NormalDX/AO/预览），OBJ/MTL 实时预览正常。
+- **Sketchfab**：公开搜索目录真实返回 120 条（首条 `Scifi Girl v.01`，likes 8,510、views 627,363，逐模型 CC 许可），文件清单正确列出 glTF 与 USDZ 体积；未配置 Token 时创建下载会返回清晰的中文错误，UI 显示凭证提示与设置入口。
+- **Poly Pizza**：无 API Key 时目录接口返回清晰中文错误，发现页展示「需要配置 Poly Pizza 凭证」错误态与操作按钮；凭证在设置页经 UI 保存 / 清除的读写与状态联动已验证。
+- **浏览器交互（本机 Chrome 无头 1440×1000 + CDP）**：多来源来源标签切换、ambientCG 贴图 / 模型抽屉默认 4K · PNG · 全通道勾选与 ZIP 提示、Sketchfab 抽屉（许可 / 点赞浏览 / glTF+USDZ / 缺 Token 提示）、Poly Pizza 缺 Key 错误态与来源提示、设置页凭证保存 / 清除、来源站点页四卡片与扩展契约、本地资产库、ambientCG PBR 材质球、ambientCG OBJ/MTL 实时预览。
+- 前端 9 个 ES Module 语法检查全部通过。
+
+### 验证范围说明
+- Poly Pizza 与 Sketchfab 的**真实带凭证目录 / 下载**需要各自的 API Key / Token；当前开发环境未持有真实凭证，因此这两站已验证到「公开可访问部分 + 文件清单 + 缺凭证错误与 UI 引导 + 解析与下载逻辑单元测试」，带凭证的完整下载请配置后使用，如遇字段差异请以实际返回为准。
 
 ---
 
 ## 注意事项与许可
-
-- **素材许可**：Poly Haven 素材采用 [CC0 1.0 公共领域许可](https://polyhaven.com/license)。请始终遵守各来源站点的使用条款与下载频率限制；接入第三方站点时请在 `ProviderInfo` 中如实标注许可信息。
-- **网络访问**：仅目录同步/刷新、文件清单读取与下载任务会访问来源站点；已缓存目录与本地资产库可离线浏览与预览。
+- **素材许可**：
+  - Poly Haven 与 ambientCG 素材采用 [CC0 1.0 公共领域许可](https://creativecommons.org/publicdomain/zero/1.0/)；
+  - Poly Pizza 逐模型标注 CC0 或 CC-BY 3.0，CC-BY 模型使用时请保留作者署名；
+  - Sketchfab 每个模型遵循各自的 CC 许可（如 CC Attribution、CC Attribution-NonCommercial-ShareAlike 等），请以模型页与本地元数据为准并保留署名。
+  - 请始终遵守各来源站点的使用条款、署名要求与下载频率限制；PolyForge 不绕过任何登录、付费或权限校验。
+- **凭证安全**：Poly Pizza API Key 与 Sketchfab API Token 明文保存在本机 `config.json`，不会通过设置接口回显；请勿把 `config.json` 提交到公开仓库或分享给他人（已在 `.gitignore` 中忽略）。
+- **网络访问**：仅目录同步/刷新、文件清单读取、缩略图代理与下载任务会访问来源站点；已缓存目录与本地资产库可离线浏览与预览。
 - **本地安全**：服务默认只监听 `127.0.0.1`，无鉴权，请勿直接暴露到公网；若修改 `--host` 请注意访问控制。
 - **临时目录**：项目脚本会把 `TEMP/TMP` 指向 `./.tmp`，避免向 C 盘写入临时文件。
 - **软件许可**：PolyForge 代码采用 MIT 许可；内置 Three.js 遵循其 MIT 许可（见 `web/vendor/three/LICENSE`）。

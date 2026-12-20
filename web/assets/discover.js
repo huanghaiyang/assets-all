@@ -14,9 +14,9 @@ const PAGE_HTML = `
 <section class="discover-page page-enter">
   <div class="hero">
     <div class="hero-copy">
-      <div class="hero-kicker"><span class="signal-dot"></span> POLY HAVEN · CC0 OPEN ASSET LIBRARY</div>
-      <h1>把开放版权资产，<br><em>锻造成你的本地素材库。</em></h1>
-      <p>检索 Poly Haven 的 PBR 贴图与 3D 模型，按分辨率、格式与通道精确抓取。断点续传、MD5 校验、实时 PBR 预览，一次配置，直接落入本地资产库。</p>
+      <div class="hero-kicker" id="hero-kicker"><span class="signal-dot"></span> POLY HAVEN · CC0 OPEN ASSET LIBRARY</div>
+      <h1 id="hero-title">把开放版权资产，<br><em>锻造成你的本地素材库。</em></h1>
+      <p id="hero-desc">检索 Poly Haven 的 PBR 贴图与 3D 模型，按分辨率、格式与通道精确抓取。断点续传、MD5 校验、实时 PBR 预览，一次配置，直接落入本地资产库。</p>
       <div class="hero-actions">
         <button class="btn primary" id="hero-browse" type="button">开始浏览资产 ${icon('arrowDown', 16)}</button>
         <button class="btn ghost" id="hero-open-library" type="button">${icon('library', 16)} 打开本地资产库</button>
@@ -35,8 +35,8 @@ const PAGE_HTML = `
         </div>
       </div>
       <div class="hero-stats-sub">
-        <div><strong id="hero-total-count">—</strong><span>CC0 资产</span></div>
-        <div><strong>16K</strong><span>最高分辨率</span></div>
+        <div><strong id="hero-total-count">—</strong><span id="hero-total-label">CC0 资产</span></div>
+        <div><strong id="hero-format-stat">16K</strong><span id="hero-format-label">最高分辨率</span></div>
         <div><strong>MD5</strong><span>完整性校验</span></div>
       </div>
       <div class="hero-cube" aria-hidden="true">
@@ -49,6 +49,9 @@ const PAGE_HTML = `
       </div>
     </div>
   </div>
+
+  <div class="source-tabs" id="source-tabs" role="tablist" aria-label="来源站点"></div>
+  <div id="source-auth-note" class="inline-warning source-auth-note" hidden></div>
 
   <div class="catalog-toolbar" id="catalog-filter">
     <div class="kind-tabs" id="kind-tabs" role="tablist" aria-label="资源类型">
@@ -94,6 +97,15 @@ export function renderDiscover(root, ctx) {
 
   document.getElementById('sort-select').value = cat.sort;
 
+  document.getElementById('source-tabs').addEventListener('click', (event) => {
+    const btn = event.target.closest('.source-tab');
+    if (!btn) return;
+    switchProvider(ctx, btn.dataset.provider);
+  });
+  document.getElementById('source-auth-note').addEventListener('click', (event) => {
+    if (event.target.closest('[data-auth-settings]')) ctx.navigate('settings');
+  });
+
   document.getElementById('kind-tabs').addEventListener('click', (event) => {
     const btn = event.target.closest('.kind-tab');
     if (!btn) return;
@@ -121,6 +133,10 @@ export function renderDiscover(root, ctx) {
     const retry = event.target.closest('#catalog-retry, #catalog-warning-retry');
     if (retry) {
       loadCatalog(ctx, { reset: true });
+      return;
+    }
+    if (event.target.closest('#catalog-open-settings')) {
+      ctx.navigate('settings');
       return;
     }
     const clear = event.target.closest('#clear-filter-btn');
@@ -161,6 +177,15 @@ export function renderDiscover(root, ctx) {
   syncCatalogControls(ctx);
   renderCatalogBody(ctx);
 
+  if (!ctx.state.providersData && ctx.refreshProviders) {
+    ctx.refreshProviders(false).then(() => {
+      if (ctx.state.page !== 'discover') return;
+      renderSourceTabs(ctx);
+      syncCatalogControls(ctx);
+      renderCatalogBody(ctx);
+    }).catch(() => {});
+  }
+
   if (!cat.loadedOnce && !cat.loading) {
     loadCatalog(ctx, { reset: true });
   }
@@ -172,13 +197,16 @@ export async function refreshCatalog(ctx) {
     btn.disabled = true;
     btn.classList.add('spinning');
   }
+  const cat = ctx.state.catalog;
+  const provider = currentProvider(ctx);
   try {
-    await api('/api/cache/refresh', { method: 'POST' });
-    await Promise.all([loadCatalog(ctx, { reset: true }), ctx.refreshOverview(false)]);
-    if (ctx.state.catalog.error) {
-      toast(ctx.state.catalog.error, 'error');
+    await api(`/api/cache/refresh?provider=${encodeURIComponent(cat.provider)}`, { method: 'POST' });
+    await loadCatalog(ctx, { reset: true });
+    if (cat.provider === 'polyhaven') await ctx.refreshOverview(false).catch(() => {});
+    if (cat.error) {
+      toast(cat.error, 'error');
     } else {
-      toast('Poly Haven 目录已刷新', 'success');
+      toast(`${provider.name} 目录已刷新`, 'success');
     }
   } catch (err) {
     toast(err?.message || '刷新目录失败', 'error');
@@ -188,6 +216,107 @@ export async function refreshCatalog(ctx) {
       btn.classList.remove('spinning');
     }
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Providers + helpers                                                 */
+/* ------------------------------------------------------------------ */
+
+function providerInfo(ctx, id) {
+  const active = ctx.state.providersData?.active || [];
+  return active.find((p) => p.id === id) || null;
+}
+
+function currentProvider(ctx) {
+  const id = ctx.state.catalog.provider || 'polyhaven';
+  return providerInfo(ctx, id) || {
+    id: 'polyhaven',
+    name: 'Poly Haven',
+    short_name: 'PH',
+    license: 'CC0 1.0',
+    kinds: ['texture', 'model'],
+    requires_auth: false,
+    auth_configured: true,
+    auth_note: '',
+    description: '检索 Poly Haven 的 PBR 贴图与 3D 模型，按分辨率、格式与通道精确抓取。断点续传、MD5 校验、实时 PBR 预览，一次配置，直接落入本地资产库。',
+  };
+}
+
+function providerMeta(provider) {
+  const id = provider.id;
+  if (id === 'ambientcg') {
+    return { kicker: 'AMBIENTCG · CC0 PBR MATERIALS & MODELS', totalLabel: 'CC0 资产', stat: '8K', statLabel: '最高分辨率' };
+  }
+  if (id === 'polypizza') {
+    return { kicker: 'POLY PIZZA · LOW-POLY GLB LIBRARY', totalLabel: '低模资产', stat: 'GLB', statLabel: '单文件模型' };
+  }
+  if (id === 'sketchfab') {
+    return { kicker: 'SKETCHFAB · DOWNLOADABLE 3D COMMUNITY', totalLabel: '精选模型', stat: 'glTF', statLabel: '标准模型包' };
+  }
+  return { kicker: 'POLY HAVEN · CC0 OPEN ASSET LIBRARY', totalLabel: 'CC0 资产', stat: '16K', statLabel: '最高分辨率' };
+}
+
+function providerAuthMissing(provider) {
+  return Boolean(provider?.requires_auth && !provider.auth_configured);
+}
+
+function renderSourceTabs(ctx) {
+  const el = document.getElementById('source-tabs');
+  if (!el) return;
+  const active = ctx.state.providersData?.active || [];
+  const cat = ctx.state.catalog;
+  if (!active.length) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = active.map((p) => {
+    const isActive = p.id === cat.provider;
+    const pending = providerAuthMissing(p);
+    return `
+      <button class="source-tab ${isActive ? 'active' : ''}" data-provider="${esc(p.id)}" type="button" role="tab" aria-selected="${isActive}">
+        <span class="source-avatar">${esc(p.short_name || p.name.slice(0, 2).toUpperCase())}</span>
+        <span class="source-tab-text">
+          <strong>${esc(p.name)}</strong>
+          <small>${esc(p.license)} · ${p.kinds.map((k) => k === 'model' ? '模型' : '贴图').join(' / ')}</small>
+        </span>
+        ${pending ? '<em class="source-auth-dot">待配置</em>' : ''}
+      </button>`;
+  }).join('');
+}
+
+function switchProvider(ctx, id) {
+  const cat = ctx.state.catalog;
+  if (!id || cat.provider === id) return;
+  cat.provider = id;
+  cat.category = '';
+  const kinds = providerInfo(ctx, id)?.kinds || ['texture', 'model'];
+  if (cat.kind !== 'all' && !kinds.includes(cat.kind)) cat.kind = 'all';
+  cat.loadedOnce = false;
+  renderSourceTabs(ctx);
+  syncCatalogControls(ctx);
+  loadCatalog(ctx, { reset: true });
+}
+
+function thumbnailUrl(asset) {
+  const url = asset?.thumbnail_url || '';
+  if (!url) return '/assets/favicon.svg';
+  if (asset.provider === 'polypizza') {
+    return `/api/providers/polypizza/image?url=${encodeURIComponent(url)}`;
+  }
+  return url;
+}
+
+function assetLicense(asset, ctxState) {
+  const info = (ctxState?.providersData?.active || []).find((p) => p.id === asset.provider);
+  return asset.license || info?.license || '请遵守来源许可';
+}
+
+function licenseCaption(asset, ctxState) {
+  const license = assetLicense(asset, ctxState);
+  if (/cc0/i.test(license)) return 'CC0 · 可商用';
+  return license;
 }
 
 /* ------------------------------------------------------------------ */
@@ -207,7 +336,9 @@ export async function loadCatalog(ctx, { reset = false } = {}) {
     cat.items = [];
     cat.total = 0;
     cat.facets = [];
+    cat.kindCounts = { texture: 0, model: 0 };
     cat.error = null;
+    cat.loadedOnce = false;
     cat.loading = true;
     cat.loadingMore = false;
   } else {
@@ -217,7 +348,7 @@ export async function loadCatalog(ctx, { reset = false } = {}) {
 
   const pageToLoad = reset ? 1 : (cat.page || 1) + 1;
   const params = new URLSearchParams({
-    provider: 'polyhaven',
+    provider: cat.provider || 'polyhaven',
     kind: cat.kind,
     page: String(pageToLoad),
     page_size: String(cat.pageSize),
@@ -244,8 +375,8 @@ export async function loadCatalog(ctx, { reset = false } = {}) {
     if (reset) {
       cat.items = res.items || [];
     } else {
-      const seen = new Set(cat.items.map((a) => `${a.kind}:${a.id}`));
-      const next = (res.items || []).filter((a) => !seen.has(`${a.kind}:${a.id}`));
+      const seen = new Set(cat.items.map((a) => `${a.provider}:${a.kind}:${a.id}`));
+      const next = (res.items || []).filter((a) => !seen.has(`${a.provider}:${a.kind}:${a.id}`));
       cat.items = cat.items.concat(next);
     }
   } catch (err) {
@@ -263,16 +394,26 @@ export async function loadCatalog(ctx, { reset = false } = {}) {
 
 function syncCatalogControls(ctx) {
   const cat = ctx.state.catalog;
+  const provider = currentProvider(ctx);
   const searchInput = document.getElementById('global-search');
   if (searchInput && document.activeElement !== searchInput) {
     searchInput.value = cat.q;
+  }
+  if (searchInput) {
+    searchInput.placeholder = `在 ${provider.name} 中搜索${provider.kinds.includes('texture') ? '贴图' : ''}${provider.kinds.length > 1 ? '与' : ''}${provider.kinds.includes('model') ? '模型' : ''}，例如 concrete / chair / rock…`;
   }
   document.getElementById('search-clear')?.classList.toggle('visible', Boolean(cat.q));
   const sortSelect = document.getElementById('sort-select');
   if (sortSelect) sortSelect.value = cat.sort;
 
+  renderSourceTabs(ctx);
+  const kinds = provider.kinds || ['texture', 'model'];
   document.querySelectorAll('#kind-tabs .kind-tab').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.kind === cat.kind);
+    const kind = btn.dataset.kind;
+    const supported = kind === 'all' || kinds.includes(kind);
+    btn.hidden = !supported;
+    btn.disabled = !supported;
+    btn.classList.toggle('active', kind === cat.kind);
   });
 }
 
@@ -281,6 +422,29 @@ function renderCatalogBody(ctx) {
   const cat = ctx.state.catalog;
   const grid = document.getElementById('catalog-grid');
   if (!grid) return;
+  const provider = currentProvider(ctx);
+  const meta = providerMeta(provider);
+
+  // Hero copy tailored to the selected provider
+  const kicker = document.getElementById('hero-kicker');
+  if (kicker) kicker.innerHTML = `<span class="signal-dot"></span> ${esc(meta.kicker)}`;
+  const heroTitle = document.getElementById('hero-title');
+  if (heroTitle) {
+    const lines = cat.provider === 'polypizza'
+      ? ['把低模资产，', '锻造成你的本地素材库。']
+      : cat.provider === 'sketchfab'
+        ? ['把社区 3D 模型，', '锻造成你的本地素材库。']
+        : ['把开放版权资产，', '锻造成你的本地素材库。'];
+    heroTitle.innerHTML = `${esc(lines[0])}<br><em>${esc(lines[1])}</em>`;
+  }
+  const desc = document.getElementById('hero-desc');
+  if (desc) desc.textContent = provider.description || '';
+  const totalLabel = document.getElementById('hero-total-label');
+  if (totalLabel) totalLabel.textContent = meta.totalLabel;
+  const statEl = document.getElementById('hero-format-stat');
+  if (statEl) statEl.textContent = meta.stat;
+  const statLabel = document.getElementById('hero-format-label');
+  if (statLabel) statLabel.textContent = meta.statLabel;
 
   // Kind tab counts
   const kc = cat.kindCounts || { texture: 0, model: 0 };
@@ -293,16 +457,16 @@ function renderCatalogBody(ctx) {
   });
 
   // Hero numbers
-  const ov = ctx.state.overview;
-  const heroTex = kc.texture || ov?.catalog?.textures || 0;
-  const heroMod = kc.model || ov?.catalog?.models || 0;
+  const isDefaultSource = cat.provider === 'polyhaven';
+  const heroTex = kc.texture || 0;
+  const heroMod = kc.model || 0;
   const setText = (id, text) => {
     const el = document.getElementById(id);
     if (el) el.textContent = text;
   };
-  setText('hero-tex-count', heroTex ? formatInt(heroTex) : '—');
-  setText('hero-mod-count', heroMod ? formatInt(heroMod) : '—');
-  setText('hero-total-count', heroTex + heroMod ? formatInt(heroTex + heroMod) : '—');
+  setText('hero-tex-count', heroTex ? formatInt(heroTex) : (isDefaultSource && cat.loadedOnce ? '0' : '—'));
+  setText('hero-mod-count', heroMod ? formatInt(heroMod) : (isDefaultSource && cat.loadedOnce ? '0' : '—'));
+  setText('hero-total-count', heroTex + heroMod ? formatInt(heroTex + heroMod) : (cat.loadedOnce && !cat.error ? '0' : '—'));
 
   // Category chips
   const catRow = document.getElementById('category-row');
@@ -328,7 +492,7 @@ function renderCatalogBody(ctx) {
   const resultCount = document.getElementById('result-count');
   if (resultCount) {
     if (cat.loading) {
-      resultCount.textContent = '正在检索 Poly Haven 目录…';
+      resultCount.textContent = `正在检索 ${provider.name} 目录…`;
     } else if (cat.error) {
       resultCount.textContent = '目录加载失败';
     } else {
@@ -362,6 +526,17 @@ function renderCatalogBody(ctx) {
     }
   }
 
+  const authNote = document.getElementById('source-auth-note');
+  if (authNote) {
+    if (providerAuthMissing(provider) && provider.auth_note) {
+      authNote.hidden = false;
+      authNote.innerHTML = `${icon('key', 15)}<span>${esc(provider.auth_note)}</span><button class="link-btn" data-auth-settings type="button">前往设置</button>`;
+    } else {
+      authNote.hidden = true;
+      authNote.innerHTML = '';
+    }
+  }
+
   // Grid
   if (cat.loading && cat.items.length === 0) {
     grid.innerHTML = Array.from({ length: 12 }, () => `
@@ -374,12 +549,16 @@ function renderCatalogBody(ctx) {
         </div>
       </div>`).join('');
   } else if (cat.error && cat.items.length === 0) {
+    const needAuth = providerAuthMissing(provider);
     grid.innerHTML = `
       <div class="state-box grid-empty error-state">
-        <div class="state-icon">${icon('alert', 28)}</div>
-        <h3>无法加载资源目录</h3>
+        <div class="state-icon">${icon(needAuth ? 'key' : 'alert', 28)}</div>
+        <h3>${needAuth ? `需要配置 ${esc(provider.name)} 凭证` : '无法加载资源目录'}</h3>
         <p>${esc(cat.error)}</p>
-        <button class="btn ghost" id="catalog-retry" type="button">${icon('refresh', 15)} 重新加载</button>
+        <div class="state-actions">
+          ${needAuth ? `<button class="btn primary" id="catalog-open-settings" type="button">${icon('key', 15)} 前往设置填写</button>` : ''}
+          <button class="btn ghost" id="catalog-retry" type="button">${icon('refresh', 15)} 重新加载</button>
+        </div>
       </div>`;
   } else if (!cat.loading && cat.items.length === 0) {
     grid.innerHTML = `
@@ -419,11 +598,16 @@ function assetCardHtml(asset, localIndex) {
     ? (asset.polycount ? `${formatNumber(asset.polycount)} 面` : '')
     : (maxRes ? `最高 ${maxRes}` : '');
   const author = asset.authors?.[0] ? `by ${asset.authors[0]}` : '';
+  const popularity = asset.likes != null
+    ? `<span class="card-downloads" title="点赞数">${icon('heart', 13)} ${formatNumber(asset.likes)}</span>`
+    : (asset.downloads > 0
+      ? `<span class="card-downloads" title="下载量">${icon('download', 13)} ${formatNumber(asset.downloads)}</span>`
+      : `<span class="card-downloads" title="三角面数">${icon('cube', 13)} ${formatNumber(asset.polycount || 0)}</span>`);
 
   return `
   <article class="asset-card" data-id="${esc(asset.id)}" data-kind="${esc(asset.kind)}" tabindex="0" role="button" aria-label="${esc(asset.name)}，${kindLabel(asset.kind)}">
     <div class="card-media">
-      <img src="${esc(asset.thumbnail_url)}" alt="${esc(asset.name)}" loading="lazy" decoding="async">
+      <img src="${esc(thumbnailUrl(asset))}" alt="${esc(asset.name)}" loading="lazy" decoding="async">
       <div class="card-flags">
         <span class="kind-tag ${asset.kind === 'model' ? 'model' : 'texture'}">${asset.kind === 'model' ? icon('cube', 12) : icon('texture', 12)} ${kindLabel(asset.kind)}</span>
         ${localFlag}
@@ -435,7 +619,7 @@ function assetCardHtml(asset, localIndex) {
       <h3 class="card-title" title="${esc(asset.name)}">${esc(asset.name)}</h3>
       <div class="card-sub">${esc(categorySubtitle(asset.categories))}</div>
       <div class="card-meta">
-        <span class="card-downloads">${icon('download', 13)} ${formatNumber(asset.downloads)}</span>
+        ${popularity}
         <span class="card-author" title="${esc((asset.authors || []).join(', '))}">${esc(author)}</span>
         <span class="card-res">${esc(metaRight)}</span>
       </div>
@@ -474,39 +658,65 @@ function drawerHtml(col) {
   const localPill = locals.length
     ? `<span class="local-pill">${icon('check', 12)} 本地已有 ${locals.slice(0, 2).map((l) => `${formatResolutionLabel(l.resolution)}·${l.format.toUpperCase()}`).join(' / ')}${locals.length > 2 ? ` +${locals.length - 2}` : ''}</span>`
     : '';
+  const shortLicense = (() => {
+    const lic = assetLicense(asset, col.ctxState);
+    return /cc0/i.test(lic) ? 'CC0 · 可商用' : lic;
+  })();
+  const info = (col.ctxState?.providersData?.active || []).find((p) => p.id === asset.provider);
+  const providerName = info?.name || asset.provider;
   const authors = asset.authors?.length ? asset.authors.join('、') : '—';
   const tags = (asset.tags || []).slice(0, 10);
   const categories = (asset.categories || []).slice(0, 8);
+  const description = asset.description
+    || asset.attributes?.attribution
+    || '该来源暂未提供文字描述。';
 
-  const metaCells = asset.kind === 'model'
-    ? [
-        ['作者', authors],
-        ['下载量', `${formatNumber(asset.downloads)} 次`],
-        ['物理尺寸', dimensionText(asset)],
-        ['面数', asset.polycount ? `${formatInt(asset.polycount)} 三角面` : '—'],
-      ]
-    : [
-        ['作者', authors],
-        ['下载量', `${formatNumber(asset.downloads)} 次`],
-        ['物理尺寸', dimensionText(asset)],
-        ['最高分辨率', maxResText(asset)],
-      ];
+  let metaCells;
+  if (asset.provider === 'sketchfab') {
+    metaCells = [
+      ['作者', authors],
+      ['许可', assetLicense(asset, col.ctxState)],
+      ['点赞 / 浏览', `${asset.likes != null ? formatNumber(asset.likes) : '—'} / ${asset.views != null ? formatNumber(asset.views) : '—'}`],
+      ['面数', asset.polycount ? `${formatInt(asset.polycount)} 三角面` : '—'],
+    ];
+  } else if (asset.provider === 'polypizza') {
+    metaCells = [
+      ['作者', authors],
+      ['许可', assetLicense(asset, col.ctxState)],
+      ['分类', asset.categories?.length ? categoryLabel(asset.categories[0]) : '—'],
+      ['面数', asset.polycount ? `${formatInt(asset.polycount)} 三角面` : '—'],
+    ];
+  } else if (asset.kind === 'model') {
+    metaCells = [
+      ['作者', authors],
+      ['下载量', `${formatNumber(asset.downloads)} 次`],
+      ['物理尺寸', dimensionText(asset)],
+      ['面数', asset.polycount ? `${formatInt(asset.polycount)} 三角面` : '—'],
+    ];
+  } else {
+    metaCells = [
+      ['作者', authors],
+      ['下载量', `${formatNumber(asset.downloads)} 次`],
+      ['物理尺寸', dimensionText(asset)],
+      ['最高分辨率', maxResText(asset)],
+    ];
+  }
 
   return `
     <div class="drawer-scroll">
       <div class="drawer-media">
-        <img src="${esc(asset.thumbnail_url)}" alt="${esc(asset.name)}">
+        <img src="${esc(thumbnailUrl(asset))}" alt="${esc(asset.name)}">
         <div class="drawer-media-shade"></div>
         <span class="drawer-media-kind">${asset.kind === 'model' ? '3D MODEL' : 'PBR TEXTURE'}</span>
       </div>
       <div class="drawer-body">
         <button class="drawer-close" data-action="close-drawer" type="button" aria-label="关闭详情">${icon('close', 18)}</button>
-        <div class="drawer-kicker">${esc(asset.provider.toUpperCase())} · ${asset.kind === 'model' ? '3D 模型' : 'PBR 贴图'}</div>
+        <div class="drawer-kicker">${esc(providerName.toUpperCase())} · ${asset.kind === 'model' ? '3D 模型' : 'PBR 贴图'}</div>
         <div class="drawer-title-row">
           <h2>${esc(asset.name)}</h2>
           ${localPill}
         </div>
-        <p class="drawer-desc">${esc(asset.description || '该来源暂未提供文字描述。')}</p>
+        <p class="drawer-desc">${esc(description)}</p>
 
         <div class="meta-grid">
           ${metaCells.map(([label, value]) => `<div class="meta-cell"><span>${esc(label)}</span><strong title="${esc(value)}">${esc(value)}</strong></div>`).join('')}
@@ -523,7 +733,7 @@ function drawerHtml(col) {
               <div class="panel-kicker">DOWNLOAD CONFIG</div>
               <h3>配置下载</h3>
             </div>
-            <span class="panel-caption">CC0 · 可商用</span>
+            <span class="panel-caption" title="${esc(assetLicense(asset, col.ctxState))}">${esc(shortLicense)}</span>
           </div>
           ${downloadPanelBody(col)}
         </div>
@@ -564,6 +774,10 @@ function downloadPanelBody(col) {
   const exactLocal = (col.ctxState?.localIndex?.get(assetKey(asset)) || [])
     .some((l) => l.resolution === col.resolution && l.format === col.format);
 
+  const provider = (col.ctxState?.providersData?.active || []).find((p) => p.id === asset.provider)
+    || currentProvider({ state: col.ctxState });
+  const needAuth = providerAuthMissing(provider);
+
   let configFields = '';
   if (asset.kind === 'texture') {
     configFields += `
@@ -582,7 +796,7 @@ function downloadPanelBody(col) {
             <button type="button" class="link-btn" data-action="maps-all">全选</button>
           </div>
         </div>
-        <div class="map-grid">
+        <div class="map-grid ${res.groups.length === 1 ? 'single' : ''}">
           ${res.groups.map((g) => {
             const opt = g.formats.find((f) => f.id === col.format);
             const supported = Boolean(opt);
@@ -600,13 +814,21 @@ function downloadPanelBody(col) {
         </div>
       </div>`;
   } else {
-    configFields += `
+    const sketchfabHint = col.format === 'usdz'
+      ? 'USDZ 压缩包下载后自动解压并归档到本地库'
+      : 'glTF ZIP 下载后自动解压并实时预览';
+    const modelHint = asset.provider === 'ambientcg'
+            ? 'ZIP 下载后自动解压，OBJ/MTL 与贴图可在本地库中预览'
+            : (asset.provider === 'polypizza'
+              ? 'GLB 单文件可直接在本地库中实时预览'
+              : (asset.provider === 'sketchfab' ? sketchfabHint : 'glTF 可直接在本地库中实时预览'));
+          configFields += `
       <div class="field">
         <div class="field-label-row">
           <span class="field-label">模型格式</span>
-          <div class="field-quick"><span class="field-hint">glTF 可直接在本地库中实时预览</span></div>
+          <div class="field-quick"><span class="field-hint">${esc(modelHint)}</span></div>
         </div>
-        <div class="map-grid">
+        <div class="map-grid ${res.groups.length === 1 ? 'single' : ''}">
           ${res.groups.map((g) => {
             const opt = g.formats[0];
             const checked = col.format === g.id;
@@ -616,7 +838,7 @@ function downloadPanelBody(col) {
                 <span class="map-check">${icon('check', 12)}</span>
                 <span class="map-info">
                   <strong>${esc(g.label)}${g.recommended ? '<em class="rec-dot">推荐</em>' : ''}</strong>
-                  <small>${opt ? `${opt.file_count} 个文件 · ${formatBytes(opt.size)}` : '暂无文件'}</small>
+                  <small>${opt ? `${opt.file_count} 个文件 · ${sizeLabel(opt.size)}` : '暂无文件'}</small>
                 </span>
               </label>`;
           }).join('')}
@@ -626,13 +848,15 @@ function downloadPanelBody(col) {
 
   const submitLabel = col.submitting
     ? '<span class="btn-spinner"></span> 正在加入队列…'
-    : `下载到本地 · ${formatBytes(est.size)} ${icon('arrowRight', 16)}`;
+    : `下载到本地 · ${sizeLabel(est.size)} ${icon('arrowRight', 16)}`;
 
   let hint;
   if (col.submittedJobId) {
     hint = '任务已在后台运行。可在「下载任务」中查看进度，完成后自动登记到本地资产库。';
   } else if (exactLocal) {
     hint = `本地已有 ${formatResolutionLabel(col.resolution)} ${(col.format || '').toUpperCase()} 版本；再次下载完成后会校验并原子替换旧文件。`;
+  } else if (asset.provider === 'ambientcg') {
+    hint = 'ambientCG 以 ZIP 包分发：下载完成后自动解压并按贴图通道归档，原始工程文件一并保留。';
   } else {
     hint = '支持断点续传与 MD5 校验，完成后自动生成封面、元数据并登记到本地资产库。';
   }
@@ -648,8 +872,9 @@ function downloadPanelBody(col) {
       </div>
     </div>
     ${configFields}
+    ${needAuth ? `<div class="panel-auth-warning">${icon('key', 15)}<span>${esc(provider.name)} 下载前需要配置凭证，当前尚未配置。</span><button class="link-btn" data-action="goto-settings" type="button">前往设置</button></div>` : ''}
     <div class="estimate-box">
-      <div><span>预计下载</span><strong>${formatBytes(est.size)}</strong></div>
+      <div><span>预计下载</span><strong>${sizeLabel(est.size)}</strong></div>
       <div><span>文件数量</span><strong>${est.files} 个</strong></div>
       <div><span>保存规格</span><strong>${esc(formatResolutionLabel(col.resolution))} · ${esc((col.format || '').toUpperCase())}</strong></div>
     </div>
@@ -658,6 +883,11 @@ function downloadPanelBody(col) {
       : `<button class="btn primary wide" data-action="download-submit" type="button" ${col.submitting || est.count === 0 ? 'disabled' : ''}>${submitLabel}</button>`}
     <p class="hint">${esc(hint)}</p>
     <p class="hint path-hint">保存位置：<code>${esc(destRel)}</code></p>`;
+}
+
+function sizeLabel(bytes) {
+  const value = Number(bytes) || 0;
+  return value > 0 ? formatBytes(value) : '大小未知';
 }
 
 function currentResolution(col) {
@@ -816,6 +1046,11 @@ export function openAssetDrawer(asset, ctx) {
     if (action === 'goto-downloads') {
       ctx.closeDrawer();
       ctx.navigate('downloads');
+      return;
+    }
+    if (action === 'goto-settings') {
+      ctx.closeDrawer();
+      ctx.navigate('settings');
       return;
     }
     if (action === 'download-submit') {

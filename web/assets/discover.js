@@ -704,13 +704,13 @@ function applyResolution(col, { resetMaps = false } = {}) {
   const supported = res.groups.filter((g) => g.formats.some((f) => f.id === col.format));
   const supportedIds = new Set(supported.map((g) => g.id));
   if (resetMaps) {
-    col.maps = new Set(supported.filter((g) => g.recommended).map((g) => g.id));
+    // Default download config checks every channel supported by the chosen format.
+    col.maps = new Set(supportedIds);
   } else {
     col.maps = new Set([...col.maps].filter((id) => supportedIds.has(id)));
   }
   if (col.maps.size === 0) {
-    const rec = supported.filter((g) => g.recommended).map((g) => g.id);
-    col.maps = new Set(rec.length ? rec : (supported[0] ? [supported[0].id] : []));
+    col.maps = new Set(supportedIds);
   }
 }
 
@@ -722,11 +722,13 @@ function initDrawerSelection(col) {
     col.maps = new Set();
     return;
   }
-  const preferred = resList.find((r) => r.id === '2k')
+  // Defaults: 4K, PNG, all channels checked (fall back gracefully when unavailable).
+  const preferred = resList.find((r) => r.id === '4k')
+    || resList.find((r) => r.id === '2k')
     || resList.find((r) => r.id === '1k')
     || resList[0];
   col.resolution = preferred.id;
-  col.format = null;
+  col.format = 'png';
   col.maps = new Set();
   applyResolution(col, { resetMaps: true });
 }

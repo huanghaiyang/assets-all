@@ -52,6 +52,18 @@ let callsSeq = 0;
 let callFilterCaller = '';
 let callFilterTransport = '';
 
+let lastCallsRevision = null;
+let callsEventRevision = null;
+let callsPanelVisible = false;
+let callsDirty = false;
+let callsStream = null;
+let callsStreamOpen = false;
+let callsStreamRetry = null;
+let callsAutoTimer = null;
+let liveObserver = null;
+let liveVisibilityHandler = null;
+let liveDisposed = false;
+
 export function renderExternal(root, ctx) {
   const origin = window.location.origin || 'http://127.0.0.1:8787';
   const mcpUrl = `${origin}/mcp`;
@@ -250,10 +262,11 @@ export function renderExternal(root, ctx) {
       <div class="settings-card-head external-calls-head">
         <div class="settings-icon amber">${icon('clock', 20)}</div>
         <div>
-          <h3>外部调用记录 <small>每次调用都留痕 · 调用方必须明确</small></h3>
-          <p>所有 REST 与 MCP 调用都会记录调用方身份、操作、状态码、耗时、结果数与错误；缺失身份的请求会被拒绝并记为“${UNDECLARED_CALLER}”。最多保留最近 5,000 条，支持按通道与调用方筛选。</p>
+          <h3>外部调用记录 <small>每次调用都留痕 · 查看时自动刷新</small></h3>
+          <p>所有 REST 与 MCP 调用都会记录调用方身份、操作、状态码、耗时、结果数与错误；缺失身份的请求会被拒绝并记为“${UNDECLARED_CALLER}”。最多保留最近 5,000 条，支持按通道与调用方筛选；当您正在查看此卡片时，新调用会自动刷新列表。</p>
         </div>
         <div class="external-calls-actions">
+          <span class="external-calls-live" id="external-calls-live" data-mode="idle" title="仅当您正在查看外部调用记录时，监听新调用并自动刷新"><i></i><span>查看时自动刷新</span></span>
           <button class="btn ghost small" id="external-calls-refresh" type="button">${icon('refresh', 14)} 刷新</button>
           <button class="btn ghost small" id="external-calls-clear" type="button">${icon('trash', 14)} 清空记录</button>
         </div>
@@ -333,6 +346,7 @@ export function renderExternal(root, ctx) {
     lastAutoTried = true;
     runSearch(root, ctx, true);
   }
+  return initCallsLiveUpdates(root, ctx);
 }
 
 async function copyText(text) {
@@ -388,6 +402,7 @@ function clearCalls(root, ctx) {
       callFilterCaller = '';
       callFilterTransport = '';
       lastCalls = null;
+      lastCallsRevision = null;
       toast(`已清空 ${formatInt(res?.deleted || 0)} 条调用记录`, 'success');
       await loadCalls(root, ctx);
     },
@@ -651,11 +666,19 @@ function updateCalls(root) {
   if (box) box.innerHTML = callsHtml();
 }
 
-async function loadCalls(root, ctx) {
+async function loadCalls(root, ctx, options = {}) {
+  const silent = Boolean(options?.silent);
+  const auto = Boolean(options?.auto);
+  if (!auto && callsAutoTimer) {
+    clearTimeout(callsAutoTimer);
+    callsAutoTimer = null;
+  }
   const seq = ++callsSeq;
   callsLoading = true;
-  if (!lastCalls) updateCalls(root);
-  else if (ctx?.state?.page === 'external') updateCalls(root);
+  if (!silent) {
+    if (!lastCalls) updateCalls(root);
+    else if (ctx?.state?.page === 'external') updateCalls(root);
+  }
 
   const params = new URLSearchParams();
   params.set('limit', String(CALLS_LIMIT));
@@ -666,14 +689,239 @@ async function loadCalls(root, ctx) {
     const res = await api(`/api/external/calls?${params.toString()}`);
     if (seq !== callsSeq) return;
     lastCalls = res;
+    const revision = Number(res?.revision);
+    if (Number.isFinite(revision)) lastCallsRevision = revision;
     lastCallsError = '';
+    if (
+      lastCallsRevision !== null &&
+      callsEventRevision !== null &&
+      callsEventRevision <= lastCallsRevision
+    ) {
+      callsDirty = false;
+    }
   } catch (err) {
     if (seq !== callsSeq) return;
-    lastCallsError = err?.message || '调用记录加载失败';
+    // A silent background refresh must not replace a working table with an
+    // error state on a transient failure; a later call or reconnect retries.
+    if (!(silent && lastCalls)) {
+      lastCallsError = err?.message || '调用记录加载失败';
+    }
   } finally {
     if (seq === callsSeq) {
       callsLoading = false;
-      if (ctx?.state?.page === 'external') updateCalls(root);
+      if (ctx?.state?.page === 'external') {
+        updateCalls(root);
+        flushCallsAfterLoad(root, ctx);
+      }
     }
   }
+}
+
+function flushCallsAfterLoad(root, ctx) {
+  if (liveDisposed || !callsDirty) return;
+  if (ctx?.state?.page !== 'external' || document.hidden || !callsPanelVisible) return;
+  if (
+    !lastCallsError &&
+    lastCallsRevision !== null &&
+    callsEventRevision !== null &&
+    callsEventRevision <= lastCallsRevision
+  ) {
+    callsDirty = false;
+    return;
+  }
+  callsDirty = false;
+  scheduleCallsAutoRefresh(root, ctx, 80);
+}
+
+function scheduleCallsAutoRefresh(root, ctx, delay = 180) {
+  if (liveDisposed || ctx?.state?.page !== 'external') return;
+  if (callsAutoTimer) clearTimeout(callsAutoTimer);
+  callsAutoTimer = setTimeout(() => {
+    callsAutoTimer = null;
+    if (liveDisposed || ctx?.state?.page !== 'external') return;
+    if (!callsPanelVisible || document.hidden) {
+      callsDirty = true;
+      return;
+    }
+    loadCalls(root, ctx, { silent: true, auto: true });
+  }, Math.max(0, delay));
+}
+
+function handleCallsRevision(root, ctx, rawRevision) {
+  if (liveDisposed) return;
+  const revision = Number(rawRevision);
+  if (!Number.isFinite(revision)) return;
+  callsEventRevision = revision;
+  // A different revision means the log changed; a lower revision than the
+  // last load can happen after a service restart (revision resets to 0).
+  if (lastCallsRevision !== null && revision === lastCallsRevision) return;
+  if (!callsPanelVisible || document.hidden || callsLoading) {
+    callsDirty = true;
+    return;
+  }
+  callsDirty = false;
+  scheduleCallsAutoRefresh(root, ctx);
+}
+
+function updateCallsLiveIndicator(root) {
+  const el = root?.querySelector?.('#external-calls-live');
+  if (!el) return;
+  let mode = 'idle';
+  let label = '查看时自动刷新';
+  let title = '仅当您正在查看外部调用记录时，监听新调用并自动刷新';
+  if (callsPanelVisible && !document.hidden) {
+    if (callsStreamOpen) {
+      mode = 'live';
+      label = '实时刷新中';
+      title = '正在查看外部调用记录：有新调用会自动刷新';
+    } else {
+      mode = 'connecting';
+      label = '连接实时刷新…';
+      title = '正在连接实时刷新通道';
+    }
+  }
+  el.dataset.mode = mode;
+  el.title = title;
+  const text = el.querySelector('span');
+  if (text) text.textContent = label;
+}
+
+function closeCallsStream() {
+  if (callsStreamRetry) {
+    clearTimeout(callsStreamRetry);
+    callsStreamRetry = null;
+  }
+  const es = callsStream;
+  callsStream = null;
+  callsStreamOpen = false;
+  if (es) {
+    es.onopen = null;
+    es.onmessage = null;
+    es.onerror = null;
+    es.close();
+  }
+}
+
+function connectCallsStream(root, ctx) {
+  if (liveDisposed || callsStream || document.hidden || !callsPanelVisible) return;
+  if (ctx?.state?.page !== 'external' || !root.isConnected) return;
+  if (typeof EventSource === 'undefined') return;
+  const es = new EventSource('/api/external/calls/stream');
+  callsStream = es;
+  callsStreamOpen = false;
+  updateCallsLiveIndicator(root);
+  es.onopen = () => {
+    if (callsStream !== es) return;
+    callsStreamOpen = true;
+    updateCallsLiveIndicator(root);
+  };
+  es.onmessage = (event) => {
+    if (callsStream !== es) return;
+    let payload;
+    try {
+      payload = JSON.parse(event.data || '{}');
+    } catch {
+      return;
+    }
+    handleCallsRevision(root, ctx, payload?.revision);
+  };
+  es.onerror = () => {
+    if (callsStream !== es) return;
+    callsStreamOpen = false;
+    updateCallsLiveIndicator(root);
+    if (es.readyState === EventSource.CLOSED) {
+      closeCallsStream();
+      updateCallsLiveIndicator(root);
+      if (!liveDisposed && callsPanelVisible && !document.hidden) {
+        callsStreamRetry = setTimeout(() => {
+          callsStreamRetry = null;
+          connectCallsStream(root, ctx);
+        }, 3000);
+      }
+    }
+  };
+}
+
+function setCallsPanelVisibility(root, ctx, visible) {
+  if (liveDisposed || callsPanelVisible === visible) return;
+  callsPanelVisible = visible;
+  if (visible) {
+    if (!document.hidden) connectCallsStream(root, ctx);
+    updateCallsLiveIndicator(root);
+    const stale =
+      callsDirty ||
+      Boolean(lastCallsError) ||
+      (callsEventRevision !== null &&
+        (lastCallsRevision === null || callsEventRevision !== lastCallsRevision));
+    if (stale) {
+      if (callsLoading || document.hidden) {
+        callsDirty = true;
+      } else {
+        callsDirty = false;
+        scheduleCallsAutoRefresh(root, ctx, 0);
+      }
+    }
+  } else {
+    if (callsAutoTimer) {
+      clearTimeout(callsAutoTimer);
+      callsAutoTimer = null;
+      callsDirty = true;
+    }
+    closeCallsStream();
+    updateCallsLiveIndicator(root);
+  }
+}
+
+function initCallsLiveUpdates(root, ctx) {
+  liveDisposed = false;
+  callsPanelVisible = false;
+  callsDirty = false;
+  callsEventRevision = null;
+  callsStreamOpen = false;
+  const card = root.querySelector('.external-calls-card');
+  if (card && typeof IntersectionObserver !== 'undefined') {
+    liveObserver = new IntersectionObserver(
+      (entries) => {
+        if (liveDisposed) return;
+        const entry = entries[entries.length - 1];
+        setCallsPanelVisibility(root, ctx, Boolean(entry?.isIntersecting));
+      },
+      { rootMargin: '-8% 0px -8% 0px', threshold: 0 },
+    );
+    liveObserver.observe(card);
+  } else if (card) {
+    setCallsPanelVisibility(root, ctx, true);
+  }
+  liveVisibilityHandler = () => {
+    if (liveDisposed) return;
+    if (document.hidden) {
+      closeCallsStream();
+      updateCallsLiveIndicator(root);
+    } else if (callsPanelVisible) {
+      connectCallsStream(root, ctx);
+      updateCallsLiveIndicator(root);
+    }
+  };
+  document.addEventListener('visibilitychange', liveVisibilityHandler);
+  updateCallsLiveIndicator(root);
+  return () => {
+    liveDisposed = true;
+    if (liveObserver) {
+      liveObserver.disconnect();
+      liveObserver = null;
+    }
+    if (liveVisibilityHandler) {
+      document.removeEventListener('visibilitychange', liveVisibilityHandler);
+      liveVisibilityHandler = null;
+    }
+    if (callsAutoTimer) {
+      clearTimeout(callsAutoTimer);
+      callsAutoTimer = null;
+    }
+    closeCallsStream();
+    callsPanelVisible = false;
+    callsDirty = false;
+    callsEventRevision = null;
+    callsStreamOpen = false;
+  };
 }

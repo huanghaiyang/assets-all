@@ -41,13 +41,16 @@ use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::stream::{self, Stream};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -69,6 +72,24 @@ pub struct AppState {
     /// Serializes library relocation, migration package import/export and new
     /// download jobs so a migration never races with active downloads.
     pub migration_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Monotonic revision of the external call log; bumped after every persisted
+    /// call (or clear) so the workbench can refresh only while it is being viewed.
+    external_calls_revision: tokio::sync::watch::Sender<u64>,
+}
+
+impl AppState {
+    pub fn external_calls_revision(&self) -> u64 {
+        *self.external_calls_revision.borrow()
+    }
+
+    pub fn bump_external_calls_revision(&self) -> u64 {
+        let mut next = 0;
+        self.external_calls_revision.send_modify(|revision| {
+            *revision = revision.wrapping_add(1);
+            next = *revision;
+        });
+        next
+    }
 }
 
 /// Build the shared application state: database, provider registry, HTTP clients,
@@ -131,6 +152,7 @@ pub fn build_state(paths: Paths, config: AppConfig) -> anyhow::Result<AppState> 
         max_concurrency,
     ));
 
+    let (external_calls_revision, _) = tokio::sync::watch::channel(0u64);
     Ok(AppState {
         paths,
         config,
@@ -140,6 +162,7 @@ pub fn build_state(paths: Paths, config: AppConfig) -> anyhow::Result<AppState> 
         jobs,
         http: api_client,
         migration_lock: Arc::new(tokio::sync::Mutex::new(())),
+        external_calls_revision,
     })
 }
 
@@ -191,6 +214,7 @@ pub fn router(state: AppState) -> Router {
             "/api/external/calls",
             get(list_external_calls_handler).delete(clear_external_calls_handler),
         )
+        .route("/api/external/calls/stream", get(external_calls_stream))
         .layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES))
         .fallback(static_handler)
         .with_state(state)
@@ -254,6 +278,17 @@ fn caller_rejected_response(path: &str, message: &str) -> Response {
     }
 }
 
+/// Persists one call row and notifies live viewers of the workbench call log.
+/// A logging failure must never block the external response.
+fn record_external_call(state: &AppState, log: &ExternalCallLog) {
+    match state.db.insert_external_call(log) {
+        Ok(_) => {
+            state.bump_external_calls_revision();
+        }
+        Err(err) => tracing::warn!("写入外部调用记录失败：{err:#}"),
+    }
+}
+
 /// Guard for every externally reachable route: the caller must declare who it
 /// is via `X-PolyForge-Caller`, and every attempt (including rejected ones and
 /// MCP JSON-RPC calls) is written to the SQLite `external_calls` table.
@@ -295,9 +330,7 @@ async fn external_guard(
             log.duration_ms = duration_ms;
             log.user_agent = user_agent;
             log.error = Some(message);
-            if let Err(err) = state.db.insert_external_call(&log) {
-                tracing::warn!("写入外部调用记录失败：{err:#}");
-            }
+            record_external_call(&state, &log);
             return response;
         }
     };
@@ -334,9 +367,7 @@ async fn external_guard(
     log.result_count = meta.result_count.map(|count| count.min(i64::MAX as usize) as i64);
     log.user_agent = user_agent;
     log.error = error;
-    if let Err(err) = state.db.insert_external_call(&log) {
-        tracing::warn!("写入外部调用记录失败：{err:#}");
-    }
+    record_external_call(&state, &log);
     response
 }
 
@@ -398,8 +429,10 @@ async fn get_external_manifest(
             "retention": MAX_STORED_CALLS,
             "view_endpoint": "/api/external/calls",
             "view_methods": ["GET", "DELETE"],
+            "live_stream": "/api/external/calls/stream",
+            "revision_field": "revision",
             "internal_only": true,
-            "notes": "仅内嵌工作台同源访问（不开放 CORS），用于查看与清空调用记录；记录调用方、通道、方法、路径、操作、查询、状态码、成功/失败、耗时、结果数、客户端与错误。"
+            "notes": "仅内嵌工作台同源访问（不开放 CORS），用于查看与清空调用记录；记录调用方、通道、方法、路径、操作、查询、状态码、成功/失败、耗时、结果数、客户端与错误。新调用落库后通过 SSE 推送 revision，调用记录卡片正在被查看时自动刷新。"
         },
         "external_api": {
             "auth": format!("所有端点必须携带请求头 {CALLER_HEADER_DISPLAY}"),
@@ -434,7 +467,7 @@ async fn get_external_manifest(
         "providers": providers,
         "notes": [
             format!("所有外部 REST 接口与 MCP 端点都必须携带 {CALLER_HEADER_DISPLAY} 请求头声明调用方身份，例如 doubao、claude-code、my-script；缺失或非法返回 HTTP 400。"),
-            "每次外部调用（含未声明调用方的被拒请求与 MCP JSON-RPC 调用）都会写入本机 SQLite 调用记录，可在工作台「外部接入」页查看、筛选与清空。",
+            "每次外部调用（含未声明调用方的被拒请求与 MCP JSON-RPC 调用）都会写入本机 SQLite 调用记录，可在工作台「外部接入」页查看、筛选与清空；正在查看调用记录时会随新调用自动刷新。",
             "以上外部检索接口与 MCP 工具全部只读，不会创建下载任务、修改配置或删除资产。",
             "服务默认仅监听 127.0.0.1；如需局域网或公网访问，请通过反向代理并限制访问来源。",
             "默认检索本地目录缓存，速度快且不访问来源站点；refresh=true 或 POST /api/cache/refresh 可刷新目录。",
@@ -509,6 +542,9 @@ struct ExternalCallsResponse {
     stats: ExternalCallStats,
     limit: usize,
     retention: usize,
+    /// Latest in-memory revision captured before the queries; the SSE stream
+    /// sends a new revision whenever another call is persisted or logs cleared.
+    revision: u64,
 }
 
 async fn list_external_calls_handler(
@@ -526,6 +562,9 @@ async fn list_external_calls_handler(
         .as_deref()
         .map(str::trim)
         .filter(|value| *value == "rest" || *value == "mcp");
+    // Read the revision before querying so a call that lands while we query is
+    // guaranteed to produce a newer SSE revision and trigger one more refresh.
+    let revision = state.external_calls_revision();
     let calls = state.db.list_external_calls(limit, caller, transport)?;
     let stats = state.db.external_call_stats()?;
     Ok(Json(ExternalCallsResponse {
@@ -533,13 +572,45 @@ async fn list_external_calls_handler(
         stats,
         limit,
         retention: MAX_STORED_CALLS,
+        revision,
     }))
+}
+
+fn external_calls_event(revision: u64) -> Event {
+    Event::default().data(format!(r#"{{"revision":{revision}}}"#))
+}
+
+/// Same-origin SSE stream used by the workbench call-log card: sends the
+/// current revision on connect, then one revision event per persisted call
+/// (or clear). No CORS headers; this is an internal management endpoint.
+async fn external_calls_stream(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.external_calls_revision.subscribe();
+    let stream = stream::unfold((rx, true), |(mut rx, first)| async move {
+        if first {
+            let revision = *rx.borrow_and_update();
+            return Some((
+                Ok::<Event, Infallible>(external_calls_event(revision)),
+                (rx, false),
+            ));
+        }
+        if rx.changed().await.is_err() {
+            return None;
+        }
+        let revision = *rx.borrow_and_update();
+        Some((Ok(external_calls_event(revision)), (rx, false)))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 async fn clear_external_calls_handler(
     State(state): State<AppState>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let deleted = state.db.clear_external_calls()?;
+    if deleted > 0 {
+        state.bump_external_calls_revision();
+    }
     Ok(Json(json!({ "ok": true, "deleted": deleted })))
 }
 

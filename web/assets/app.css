@@ -3003,7 +3003,45 @@ img { max-width: 100%; }
 .external-calls-card { width: 100%; }
 .external-calls-head { align-items: flex-start; flex-wrap: wrap; }
 .external-calls-head > div:nth-child(2) { flex: 1; min-width: 240px; }
-.external-calls-actions { display: flex; gap: 8px; margin-left: auto; flex: none; }
+.external-calls-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; flex: none; }
+.external-calls-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.external-calls-live i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+  flex: none;
+}
+.external-calls-live[data-mode="live"] {
+  color: #9ae6b8;
+  border-color: rgba(95, 208, 143, 0.3);
+  background: rgba(95, 208, 143, 0.08);
+}
+.external-calls-live[data-mode="live"] i {
+  background: var(--green);
+  box-shadow: 0 0 0 3px rgba(95, 208, 143, 0.14);
+  animation: pulseDot 2s infinite;
+}
+.external-calls-live[data-mode="connecting"] {
+  color: #ffd79c;
+  border-color: rgba(246, 180, 90, 0.26);
+}
+.external-calls-live[data-mode="connecting"] i {
+  background: var(--accent);
+  animation: pulseDot 1.2s infinite;
+}
 .external-calls-body { margin-top: 14px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.055); }
 .external-calls-state { min-height: 140px; }
 .external-calls-toolbar { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
@@ -3147,7 +3185,7 @@ img { max-width: 100%; }
   .external-identity { grid-template-columns: 1fr; padding: 14px; }
   .external-identity-icon { display: none; }
   .external-identity-code { grid-column: auto; align-items: flex-start; }
-  .external-calls-actions { margin-left: 0; width: 100%; }
+  .external-calls-actions { margin-left: 0; width: 100%; justify-content: flex-start; }
   .external-calls-filters .select { flex: 1; max-width: none; }
   .external-calls-updating { margin-left: 0; flex-basis: 100%; }
   .external-tool { grid-template-columns: 1fr; gap: 2px; }

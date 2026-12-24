@@ -59,7 +59,19 @@ let pollTickRunning = false;
 let jobsRequestRunning = false;
 let jobsErrorNotified = false;
 let activeDrawerOnClose = null;
+let activePageCleanup = null;
 const knownJobStatus = new Map();
+
+function cleanupActivePage() {
+  if (typeof activePageCleanup !== 'function') return;
+  const cleanup = activePageCleanup;
+  activePageCleanup = null;
+  try {
+    cleanup();
+  } catch (err) {
+    console.error(err);
+  }
+}
 
 function isActiveStatus(status) {
   return ACTIVE_JOB_STATUSES.includes(status);
@@ -291,6 +303,7 @@ function updateDiscoverHeroFromOverview() {
 /* ------------------------------------------------------------------ */
 
 function navigate(page) {
+  cleanupActivePage();
   if (!PAGES.includes(page)) page = 'discover';
   state.page = page;
   const hash = `#${page}`;
@@ -327,7 +340,7 @@ function navigate(page) {
       renderProviders(root, ctx);
       break;
     case 'external':
-      renderExternal(root, ctx);
+      activePageCleanup = renderExternal(root, ctx) || null;
       break;
     case 'settings':
       renderSettings(root, ctx);

@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { icon, esc, formatBytes, formatInt, toast } from './ui.js';
+import { icon, esc, formatBytes, formatInt, formatDate, timeAgo, toast, openModal, confirmDialog } from './ui.js';
 
 const PROVIDER_NAMES = {
   polyhaven: 'Poly Haven',
@@ -12,6 +12,11 @@ const PROVIDER_NAMES = {
   kenney: 'Kenney',
   smithsonian: 'Smithsonian 3D',
 };
+
+const CALLER_HEADER = 'X-PolyForge-Caller';
+const WORKBENCH_CALLER = 'polyforge-workbench';
+const UNDECLARED_CALLER = '（未声明调用方）';
+const CALLS_LIMIT = 100;
 
 const TOOL_DOCS = [
   ['search_assets', '统一检索在线目录与本地资产库；支持关键词、来源、类型、分类、范围、分页与强制刷新'],
@@ -40,17 +45,36 @@ let lastError = '';
 let lastLoading = false;
 let lastAutoTried = false;
 
+let lastCalls = null;
+let lastCallsError = '';
+let callsLoading = false;
+let callsSeq = 0;
+let callFilterCaller = '';
+let callFilterTransport = '';
+
 export function renderExternal(root, ctx) {
   const origin = window.location.origin || 'http://127.0.0.1:8787';
   const mcpUrl = `${origin}/mcp`;
-  const manifestUrl = `${origin}/api/external/manifest`;
   const mcpConfig = JSON.stringify(
-    { mcpServers: { polyforge: { type: 'http', url: mcpUrl } } },
+    {
+      mcpServers: {
+        polyforge: {
+          type: 'http',
+          url: mcpUrl,
+          headers: { [CALLER_HEADER]: 'doubao' },
+        },
+      },
+    },
     null,
     2,
   );
-  const curlExample = `curl "${origin}/api/search?q=brick%20wall&kind=texture&limit=5"`;
-  const curlPostExample = `curl -X POST "${origin}/api/search" -H "Content-Type: application/json" -d '{"query":"wood floor","scope":"all","limit":5}'`;
+  const curlExample = `curl -H "${CALLER_HEADER}: my-script" "${origin}/api/search?q=brick%20wall&kind=texture&limit=5"`;
+  const curlPostExample = [
+    `curl -X POST "${origin}/api/search"`,
+    '  -H "Content-Type: application/json"',
+    `  -H "${CALLER_HEADER}: my-script"`,
+    `  -d '{"query":"wood floor","scope":"all","limit":5}'`,
+  ].join(' \\\n');
 
   const providerOptions = Object.entries(PROVIDER_NAMES)
     .map(
@@ -82,16 +106,16 @@ export function renderExternal(root, ctx) {
       <div>
         <div class="eyebrow">EXTERNAL RETRIEVAL · MCP &amp; REST</div>
         <h1>外部接入</h1>
-        <p>把 PolyForge 的九个来源目录与本地资产库开放给豆包、大模型、Agent 或其他程序检索。入口只读、本地优先，不暴露下载、删除、设置与迁移能力。</p>
+        <p>把 PolyForge 的九个来源目录与本地资产库开放给豆包、大模型、Agent 或其他程序检索。入口只读、本地优先，所有调用必须携带调用方身份头并写入调用记录。</p>
       </div>
       <span class="status-badge completed external-ready"><i></i>只读检索入口在线</span>
     </div>
 
     <div class="external-hero">
       <div class="external-hero-copy">
-        <span class="external-kicker">${icon('sparkles', 14)} MCP 单端点 · Streamable HTTP · 只读</span>
+        <span class="external-kicker">${icon('sparkles', 14)} MCP 单端点 · Streamable HTTP · 调用方身份必填</span>
         <h2>让外部程序直接检索九站素材与本地资产库</h2>
-        <p>支持 Streamable HTTP 的 MCP 客户端可直接添加下面的单端点；其他程序或脚本可调用 REST 接口。查询默认读取本地目录缓存，不触发来源站点的慢速刷新。</p>
+        <p>支持 Streamable HTTP 的 MCP 客户端可直接添加下面的单端点；其他程序或脚本可调用 REST 接口。请求必须通过 <code>${CALLER_HEADER}</code> 声明调用方是谁；查询默认读取本地目录缓存，不触发来源站点的慢速刷新。</p>
         <div class="external-endpoint-box">
           <span>MCP 地址</span>
           <code>${esc(mcpUrl)}</code>
@@ -101,14 +125,27 @@ export function renderExternal(root, ctx) {
           <span class="external-chip">6 个只读工具</span>
           <span class="external-chip">9 个来源 + 本地库</span>
           <span class="external-chip">只读接口支持 CORS</span>
-          <span class="external-chip">本机无需令牌</span>
+          <span class="external-chip">调用方身份必填</span>
+          <span class="external-chip">调用全程留痕</span>
         </div>
       </div>
       <div class="external-hero-side">
         <div class="external-stat"><span>MCP 传输</span><strong>Streamable HTTP</strong></div>
+        <div class="external-stat"><span>调用方身份头</span><code>${CALLER_HEADER}</code></div>
         <div class="external-stat"><span>REST 基础地址</span><code>${esc(origin)}</code></div>
-        <div class="external-stat"><span>能力清单</span><code>/api/external/manifest</code></div>
-        <a class="btn ghost small external-manifest-link" href="/api/external/manifest" target="_blank" rel="noopener">${icon('external', 14)} 查看能力清单 JSON</a>
+        <button class="btn ghost small external-manifest-link" id="external-manifest-btn" type="button">${icon('external', 14)} 查看能力清单 JSON</button>
+      </div>
+    </div>
+
+    <div class="external-identity">
+      <div class="external-identity-icon">${icon('shield', 22)}</div>
+      <div class="external-identity-copy">
+        <h3>调用方身份必填 <small>所有 REST 与 MCP 请求</small></h3>
+        <p>调用任何外部接口前，必须在 HTTP 请求头携带 <code>${CALLER_HEADER}</code> 明确声明调用方是谁（ASCII 名称，1–64 个字符，例如 <code>doubao</code>、<code>claude-code</code>、<code>my-script</code>）。缺失、空白或非法将返回 HTTP 400（MCP 返回 JSON-RPC 错误），并同样记入调用记录；浏览器 CORS 预检 <code>OPTIONS</code> 除外。</p>
+      </div>
+      <div class="external-identity-code">
+        <code>${CALLER_HEADER}: doubao</code>
+        <button class="btn primary small copy-btn" type="button" data-copy="${CALLER_HEADER}: doubao">${icon('copy', 14)} 复制示例</button>
       </div>
     </div>
 
@@ -128,7 +165,7 @@ export function renderExternal(root, ctx) {
             <button class="btn ghost small copy-btn" type="button" data-copy="${esc(mcpConfig)}">${icon('copy', 13)} 复制配置</button>
           </div>
           <pre class="code-block"><code>${esc(mcpConfig)}</code></pre>
-          <div class="code-card-foot">${icon('info', 14)}<span>把 <code>url</code> 填入客户端的 MCP 配置即可。仅支持本地 stdio 的客户端，可通过支持 Streamable HTTP 的 MCP 网关转发此地址。</span></div>
+          <div class="code-card-foot">${icon('info', 14)}<span>把 <code>url</code> 与 <code>headers</code> 填入客户端配置即可；<code>${CALLER_HEADER}</code> 必须保留并改成调用方自己的名字（例如 <code>doubao</code>、<code>claude-code</code>）。仅支持本地 stdio 的客户端，可通过支持 Streamable HTTP 的 MCP 网关转发此地址并附加请求头。</span></div>
         </div>
         <div class="external-tool-list">${toolRows}</div>
         <div class="external-mini-note">${icon('info', 14)}<span>中文需求建议先由模型转成英文关键词（如 砖墙 → brick wall、木地板 → wood floor）；所有 MCP 工具只读，不会创建下载任务。</span></div>
@@ -139,10 +176,11 @@ export function renderExternal(root, ctx) {
           <div class="settings-icon amber">${icon('plug', 20)}</div>
           <div>
             <h3>REST API <small>任意程序 / 脚本</small></h3>
-            <p>只读检索接口位于 <code>/api/*</code>，返回 UTF-8 JSON；只读入口带 CORS 响应头，浏览器端程序也可直接调用。</p>
+            <p>只读检索接口位于 <code>/api/*</code>，返回 UTF-8 JSON；只读入口带 CORS 响应头，浏览器端程序也可直接调用，但必须携带 <code>${CALLER_HEADER}</code>。</p>
           </div>
         </div>
         <div class="external-endpoints">${endpointRows}</div>
+        <div class="external-mini-note">${icon('shield', 14)}<span>以上端点（包括 <code>/api/external/manifest</code> 与 <code>/mcp</code>）都强制校验调用方身份头；缺少身份头返回 HTTP 400，不会返回任何检索数据。</span></div>
         <div class="code-card external-code-card">
           <div class="code-card-head">
             <span class="code-dots"><i></i><i></i><i></i></span>
@@ -155,7 +193,7 @@ export function renderExternal(root, ctx) {
             <button class="btn ghost small copy-btn" type="button" data-copy="${esc(curlPostExample)}">${icon('copy', 13)} 复制</button>
           </div>
           <pre class="code-block"><code>${esc(curlPostExample)}</code></pre>
-          <div class="code-card-foot">${icon('info', 14)}<span>GET 参数：q、scope（all / catalog / library）、provider（可逗号分隔）、kind（all / texture / model）、category、limit（1–100）、page、refresh。POST 使用同名字段 JSON，q 可写作 query。</span></div>
+          <div class="code-card-foot">${icon('info', 14)}<span>GET 参数：q、scope（all / catalog / library）、provider（可逗号分隔）、kind（all / texture / model）、category、limit（1–100）、page、refresh。POST 使用同名字段 JSON，q 可写作 query；请把示例中的 <code>${CALLER_HEADER}</code> 值替换成真实调用方名称。</span></div>
         </div>
       </div>
     </div>
@@ -165,7 +203,7 @@ export function renderExternal(root, ctx) {
         <div class="settings-icon">${icon('search', 20)}</div>
         <div>
           <h3>在线检索测试</h3>
-          <p>直接调用 <code>/api/search</code>，查看外部程序将拿到的真实结果。默认只读取本地目录缓存，不访问来源站点。</p>
+          <p>以调用方 <code>${WORKBENCH_CALLER}</code> 身份直接调用 <code>/api/search</code>，查看外部程序将拿到的真实结果；本次请求会同步出现在下方调用记录中。默认只读取本地目录缓存，不访问来源站点。</p>
         </div>
       </div>
       <form id="external-test-form" class="external-test-form">
@@ -208,6 +246,21 @@ export function renderExternal(root, ctx) {
       <div id="external-test-results" class="external-test-results"></div>
     </div>
 
+    <div class="settings-card external-calls-card">
+      <div class="settings-card-head external-calls-head">
+        <div class="settings-icon amber">${icon('clock', 20)}</div>
+        <div>
+          <h3>外部调用记录 <small>每次调用都留痕 · 调用方必须明确</small></h3>
+          <p>所有 REST 与 MCP 调用都会记录调用方身份、操作、状态码、耗时、结果数与错误；缺失身份的请求会被拒绝并记为“${UNDECLARED_CALLER}”。最多保留最近 5,000 条，支持按通道与调用方筛选。</p>
+        </div>
+        <div class="external-calls-actions">
+          <button class="btn ghost small" id="external-calls-refresh" type="button">${icon('refresh', 14)} 刷新</button>
+          <button class="btn ghost small" id="external-calls-clear" type="button">${icon('trash', 14)} 清空记录</button>
+        </div>
+      </div>
+      <div id="external-calls-body" class="external-calls-body"></div>
+    </div>
+
     <div class="external-callout">
       <div class="settings-card-head">
         <div class="settings-icon">${icon('shield', 20)}</div>
@@ -218,8 +271,10 @@ export function renderExternal(root, ctx) {
       </div>
       <div class="external-callout-grid">
         <div>${icon('check', 14)}<span><strong>只读接口</strong>仅 <code>/api/search</code>、<code>/api/assets/*</code>、<code>/api/local-assets/*</code>、<code>/api/providers</code>、<code>/api/external/manifest</code> 与 <code>/mcp</code> 对外开放并带 CORS 头；下载、删除、设置、迁移接口不在此列。</span></div>
+        <div>${icon('shield', 14)}<span><strong>调用方身份必填</strong>所有外部 REST 与 MCP 请求必须携带 <code>${CALLER_HEADER}</code>；缺失、空白或非法返回 HTTP 400（MCP 为 JSON-RPC 错误），浏览器预检 <code>OPTIONS</code> 除外。</span></div>
+        <div>${icon('clock', 14)}<span><strong>调用记录</strong>每次调用（含被拒请求与 MCP 工具调用）写入本机 SQLite 的 <code>external_calls</code> 表，记录调用方、通道、路径/操作、查询、状态、耗时、结果数与错误；工作台可查看、筛选与清空。</span></div>
         <div>${icon('check', 14)}<span><strong>本机优先</strong>服务默认仅监听 <code>127.0.0.1</code>，本机的豆包、桌面应用与脚本可直接访问；云端正向调用需要网络可达。</span></div>
-        <div>${icon('alert', 14)}<span><strong>不要直接暴露公网</strong>若改为 <code>--host 0.0.0.0</code>，内嵌管理接口也会随监听地址暴露；请通过反向代理限制访问来源并增加鉴权。</span></div>
+        <div>${icon('alert', 14)}<span><strong>不要直接暴露公网</strong>身份头是自报名称而非令牌；若改为 <code>--host 0.0.0.0</code>，内嵌管理接口也会随监听地址暴露，请通过反向代理限制访问来源并增加鉴权。</span></div>
         <div>${icon('info', 14)}<span><strong>缓存与刷新</strong>检索默认读取本地目录缓存；需要最新目录时使用 <code>refresh=true</code>，或先在工作台 / 设置页刷新目录。未缓存的来源会在结果中给出提示。</span></div>
       </div>
     </div>
@@ -229,6 +284,22 @@ export function renderExternal(root, ctx) {
     const copyBtn = event.target.closest('[data-copy]');
     if (copyBtn) {
       copyText(copyBtn.dataset.copy || '');
+      return;
+    }
+    if (event.target.closest('#external-manifest-btn')) {
+      openManifest(root, ctx);
+      return;
+    }
+    if (event.target.closest('#external-calls-refresh')) {
+      loadCalls(root, ctx);
+      return;
+    }
+    if (event.target.closest('#external-calls-clear')) {
+      clearCalls(root, ctx);
+      return;
+    }
+    if (event.target.closest('[data-calls-retry]')) {
+      loadCalls(root, ctx);
       return;
     }
     const example = event.target.closest('[data-ext-example]');
@@ -244,7 +315,18 @@ export function renderExternal(root, ctx) {
       runSearch(root, ctx);
     }
   };
+  root.onchange = (event) => {
+    if (event.target?.id === 'external-call-transport') {
+      callFilterTransport = event.target.value || '';
+      loadCalls(root, ctx);
+    } else if (event.target?.id === 'external-call-caller') {
+      callFilterCaller = event.target.value || '';
+      loadCalls(root, ctx);
+    }
+  };
 
+  updateCalls(root);
+  loadCalls(root, ctx);
   if (lastResponse || lastError) {
     updateResults(root);
   } else if (!lastLoading && !lastAutoTried) {
@@ -274,9 +356,52 @@ async function copyText(text) {
   }
 }
 
+async function openManifest(root, ctx) {
+  try {
+    const data = await api('/api/external/manifest', {
+      headers: { [CALLER_HEADER]: WORKBENCH_CALLER },
+    });
+    openModal({
+      title: '外部接入能力清单',
+      className: 'external-manifest-modal',
+      body: `<p class="external-manifest-lead">以下为 <code>/api/external/manifest</code> 实时返回；本次查看同样以调用方 <code>${WORKBENCH_CALLER}</code> 记入调用记录。</p>
+        <pre class="code-block external-manifest-json"><code>${esc(JSON.stringify(data, null, 2))}</code></pre>`,
+      actions: [{ label: '关闭', kind: 'ghost' }],
+    });
+    toast('已加载能力清单', 'success');
+  } catch (err) {
+    toast(err?.message || '加载能力清单失败', 'error');
+  }
+  loadCalls(root, ctx);
+}
+
+function clearCalls(root, ctx) {
+  const total = Number(lastCalls?.stats?.total) || 0;
+  confirmDialog({
+    title: '清空外部调用记录',
+    body: `<p>将删除本机 SQLite 中的全部 <strong>${formatInt(total)}</strong> 条外部调用记录，历史调用方与调用明细不可恢复。</p>
+      <p class="confirm-warn">${icon('alert', 14)} 此操作只清空调用记录，不会影响本地资产库、下载任务或 MCP / REST 服务。</p>`,
+    confirmLabel: '清空记录',
+    danger: true,
+    onConfirm: async () => {
+      const res = await api('/api/external/calls', { method: 'DELETE' });
+      callFilterCaller = '';
+      callFilterTransport = '';
+      lastCalls = null;
+      toast(`已清空 ${formatInt(res?.deleted || 0)} 条调用记录`, 'success');
+      await loadCalls(root, ctx);
+    },
+  });
+}
+
+function truncateText(text, max = 72) {
+  const value = String(text ?? '');
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
 function resultsHtml() {
   if (lastLoading) {
-    return `<div class="state-box external-state"><span class="spinner"></span><p>正在调用 /api/search…</p></div>`;
+    return `<div class="state-box external-state"><span class="spinner"></span><p>正在以 ${WORKBENCH_CALLER} 身份调用 /api/search…</p></div>`;
   }
   if (lastError) {
     return `<div class="state-box error-state external-state">
@@ -370,17 +495,185 @@ async function runSearch(root, ctx, silent = false) {
   }
 
   try {
-    const res = await api(`/api/search?${params.toString()}`);
+    const res = await api(`/api/search?${params.toString()}`, {
+      headers: { [CALLER_HEADER]: WORKBENCH_CALLER },
+    });
     lastResponse = res;
   } catch (err) {
     lastError = err?.message || '检索请求失败';
   } finally {
     lastLoading = false;
-    if (ctx.state.page === 'external') updateResults(root);
+    if (ctx.state.page === 'external') {
+      updateResults(root);
+      loadCalls(root, ctx);
+    }
     const btn = root.querySelector('#external-submit');
     if (btn) {
       btn.disabled = false;
       btn.classList.remove('is-loading');
+    }
+  }
+}
+
+function callsHtml() {
+  if (callsLoading && !lastCalls) {
+    return `<div class="state-box external-state external-calls-state"><span class="spinner"></span><p>正在加载外部调用记录…</p></div>`;
+  }
+  if (lastCallsError) {
+    return `<div class="state-box error-state external-state external-calls-state">
+      <div class="state-icon">${icon('alert', 24)}</div>
+      <h3>调用记录加载失败</h3>
+      <p>${esc(lastCallsError)}</p>
+      <button class="btn ghost small" type="button" data-calls-retry>${icon('refresh', 14)} 重试</button>
+    </div>`;
+  }
+  if (!lastCalls) {
+    return `<div class="external-empty external-calls-empty">${icon('clock', 22)}<p>暂无外部调用记录。通过上方检索测试或外部程序发起一次带 ${CALLER_HEADER} 的请求后，这里会展示调用方与结果明细。</p></div>`;
+  }
+
+  const stats = lastCalls.stats || {};
+  const callers = stats.callers || [];
+  const calls = lastCalls.calls || [];
+  const total = Number(stats.total) || 0;
+  const retention = Number(lastCalls.retention) || 5000;
+
+  const hasSelectedCaller = callers.some((item) => item.caller === callFilterCaller);
+  const extraCallerOption =
+    callFilterCaller && !hasSelectedCaller
+      ? `<option value="${esc(callFilterCaller)}" selected>${esc(callFilterCaller)}</option>`
+      : '';
+  const callerOptions = [
+    `<option value="" ${callFilterCaller ? '' : 'selected'}>全部调用方（${formatInt(stats.caller_count || 0)}）</option>`,
+    extraCallerOption,
+    ...callers.map(
+      (item) =>
+        `<option value="${esc(item.caller)}" ${callFilterCaller === item.caller ? 'selected' : ''}>${esc(item.caller)} · ${formatInt(item.count)} 次</option>`,
+    ),
+  ].join('');
+
+  const statsHtml = `
+    <div class="external-call-stats">
+      <div class="external-call-stat"><span>总调用</span><strong>${formatInt(total)}</strong></div>
+      <div class="external-call-stat ok"><span>成功</span><strong>${formatInt(stats.ok || 0)}</strong></div>
+      <div class="external-call-stat fail"><span>失败</span><strong>${formatInt(stats.failed || 0)}</strong></div>
+      <div class="external-call-stat"><span>调用方</span><strong>${formatInt(stats.caller_count || 0)}</strong></div>
+      <div class="external-call-stat"><span>REST / MCP</span><strong>${formatInt(stats.rest_calls || 0)} / ${formatInt(stats.mcp_calls || 0)}</strong></div>
+    </div>`;
+
+  const toolbarHtml = `
+    <div class="external-calls-toolbar">
+      ${statsHtml}
+      <div class="external-calls-filters">
+        <select class="select" id="external-call-transport" aria-label="按通道筛选">
+          <option value="" ${callFilterTransport ? '' : 'selected'}>全部通道</option>
+          <option value="rest" ${callFilterTransport === 'rest' ? 'selected' : ''}>仅 REST</option>
+          <option value="mcp" ${callFilterTransport === 'mcp' ? 'selected' : ''}>仅 MCP</option>
+        </select>
+        <select class="select" id="external-call-caller" aria-label="按调用方筛选">
+          ${callerOptions}
+        </select>
+        <span class="external-calls-updating">${callsLoading ? '同步中…' : `显示 ${formatInt(calls.length)} 条 · 保留上限 ${formatInt(retention)} 条`}</span>
+      </div>
+    </div>`;
+
+  if (!calls.length) {
+    const filtered = callFilterCaller || callFilterTransport;
+    const emptyHtml = `<div class="external-empty external-calls-empty">${icon('clock', 22)}<p>${
+      filtered
+        ? '当前筛选条件下没有调用记录。可以切换调用方或通道筛选，或清空筛选查看全部记录。'
+        : `暂无外部调用记录。通过上方检索测试或外部程序发起一次带 ${CALLER_HEADER} 的请求后，这里会展示调用方与结果明细。`
+    }</p></div>`;
+    return `${toolbarHtml}${emptyHtml}`;
+  }
+
+  const rows = calls
+    .map((call) => {
+      const caller = call.caller || UNDECLARED_CALLER;
+      const isUndeclared = caller === UNDECLARED_CALLER || isUndeclaredCaller(caller);
+      const transport = call.transport === 'mcp' ? 'mcp' : 'rest';
+      const statusLabel = call.ok ? String(call.status) : `${call.status} · 失败`;
+      const reqPath = `${call.method} ${call.path}${call.query ? `?${call.query}` : ''}`;
+      const countHtml =
+        call.result_count !== null && call.result_count !== undefined
+          ? `<span class="external-call-count">${formatInt(call.result_count)} 条</span>`
+          : '';
+      const errorHtml = call.error
+        ? `<span class="external-call-error" title="${esc(call.error)}">${esc(truncateText(call.error, 70))}</span>`
+        : '';
+      const resultHtml = countHtml || errorHtml ? `${countHtml}${errorHtml}` : '<span class="external-call-muted">—</span>';
+      const uaHtml = call.user_agent
+        ? `<span title="${esc(call.user_agent)}">${esc(truncateText(call.user_agent, 30))}</span>`
+        : '<span class="external-call-muted">—</span>';
+      return `<tr>
+        <td class="external-call-time"><span>${esc(formatDate(call.ts))}</span><em>${esc(timeAgo(call.ts))}</em></td>
+        <td><span class="external-caller-badge ${isUndeclared ? 'missing' : ''}" title="${esc(caller)}">${esc(caller)}</span></td>
+        <td><span class="external-transport ${transport}">${transport === 'mcp' ? 'MCP' : 'REST'}</span></td>
+        <td>
+          <div class="external-call-req">
+            <strong>${esc(call.action || call.method)}</strong>
+            <code title="${esc(reqPath)}">${esc(reqPath)}</code>
+          </div>
+        </td>
+        <td><span class="external-call-status ${call.ok ? 'ok' : 'fail'}"><i></i>${esc(statusLabel)}</span></td>
+        <td class="external-call-duration">${formatInt(call.duration_ms)} ms</td>
+        <td class="external-call-result">${resultHtml}</td>
+        <td class="external-call-ua">${uaHtml}</td>
+      </tr>`;
+    })
+    .join('');
+
+  return `${toolbarHtml}
+    <div class="external-calls-table-wrap">
+      <table class="external-calls-table">
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>调用方</th>
+            <th>通道</th>
+            <th>请求</th>
+            <th>状态</th>
+            <th>耗时</th>
+            <th>结果 / 错误</th>
+            <th>客户端</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+}
+
+function isUndeclaredCaller(caller) {
+  return String(caller).includes('未声明调用方');
+}
+
+function updateCalls(root) {
+  const box = root.querySelector('#external-calls-body');
+  if (box) box.innerHTML = callsHtml();
+}
+
+async function loadCalls(root, ctx) {
+  const seq = ++callsSeq;
+  callsLoading = true;
+  if (!lastCalls) updateCalls(root);
+  else if (ctx?.state?.page === 'external') updateCalls(root);
+
+  const params = new URLSearchParams();
+  params.set('limit', String(CALLS_LIMIT));
+  if (callFilterTransport) params.set('transport', callFilterTransport);
+  if (callFilterCaller) params.set('caller', callFilterCaller);
+
+  try {
+    const res = await api(`/api/external/calls?${params.toString()}`);
+    if (seq !== callsSeq) return;
+    lastCalls = res;
+    lastCallsError = '';
+  } catch (err) {
+    if (seq !== callsSeq) return;
+    lastCallsError = err?.message || '调用记录加载失败';
+  } finally {
+    if (seq === callsSeq) {
+      callsLoading = false;
+      if (ctx?.state?.page === 'external') updateCalls(root);
     }
   }
 }

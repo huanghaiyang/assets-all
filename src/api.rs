@@ -5,6 +5,11 @@ use crate::config::{
 use crate::db::Db;
 use crate::downloads::JobManager;
 use crate::error::{ApiResult, AppError};
+use crate::external_calls::{
+    attach_meta, extract_caller, query_for_log, rest_action, sanitize_log_text, transport_for_path,
+    ExternalCallLog, ExternalCallMeta, ExternalCallStats, CALLER_HEADER_DISPLAY,
+    MAX_STORED_CALLS, UNDECLARED_CALLER,
+};
 use crate::import::{
     finalize_staged_import, make_unique_name, sanitize_upload_name, MAX_IMPORT_FILES,
     MAX_IMPORT_FILE_BYTES, MAX_IMPORT_TOTAL_BYTES,
@@ -20,8 +25,7 @@ use crate::migration::{
 };
 use crate::models::*;
 use crate::search::{
-    fetch_asset_files, get_asset_detail, get_local_asset_detail, search, AssetDetailResponse,
-    SearchParams, SearchResponse,
+    fetch_asset_files, get_asset_detail, get_local_asset_detail, search, SearchParams,
 };
 use crate::providers::ambientcg::AmbientCgProvider;
 use crate::providers::cgbookcase::CgBookcaseProvider;
@@ -36,6 +40,7 @@ use crate::providers::{sanitize_relative_path, ProviderRegistry};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -45,7 +50,7 @@ use serde_json::json;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
@@ -153,7 +158,8 @@ pub fn router(state: AppState) -> Router {
             "/mcp",
             get(mcp::mcp_get).post(mcp::mcp_post).delete(mcp::mcp_delete),
         )
-        .layer(axum::middleware::from_fn(external_cors));
+        .layer(middleware::from_fn_with_state(state.clone(), external_guard))
+        .layer(middleware::from_fn(external_cors));
 
     Router::new()
         .merge(external)
@@ -181,6 +187,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/migration/export", get(migrate_export))
         .route("/api/migration/import", post(migrate_import))
         .route("/api/system/open", post(open_system_dir))
+        .route(
+            "/api/external/calls",
+            get(list_external_calls_handler).delete(clear_external_calls_handler),
+        )
         .layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES))
         .fallback(static_handler)
         .with_state(state)
@@ -188,7 +198,7 @@ pub fn router(state: AppState) -> Router {
 
 async fn external_cors(
     request: axum::extract::Request,
-    next: axum::middleware::Next,
+    next: Next,
 ) -> Response {
     let is_preflight = request.method() == Method::OPTIONS;
     let mut response = if is_preflight {
@@ -205,7 +215,7 @@ async fn external_cors(
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
         HeaderValue::from_static(
-            "Content-Type, Accept, Authorization, Mcp-Protocol-Version, Mcp-Session-Id",
+            "Content-Type, Accept, Authorization, Mcp-Protocol-Version, Mcp-Session-Id, X-PolyForge-Caller",
         ),
     );
     headers.insert(
@@ -213,6 +223,120 @@ async fn external_cors(
         HeaderValue::from_static("Mcp-Session-Id"),
     );
     headers.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("86400"));
+    response
+}
+
+fn caller_rejected_response(path: &str, message: &str) -> Response {
+    if path == "/mcp" {
+        let mut response = (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32600, "message": message }
+            })),
+        )
+            .into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+    } else {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": message,
+                "code": "caller_identity_required",
+                "header": CALLER_HEADER_DISPLAY
+            })),
+        )
+            .into_response()
+    }
+}
+
+/// Guard for every externally reachable route: the caller must declare who it
+/// is via `X-PolyForge-Caller`, and every attempt (including rejected ones and
+/// MCP JSON-RPC calls) is written to the SQLite `external_calls` table.
+async fn external_guard(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let path = uri.path().to_string();
+    let query = query_for_log(uri.query().unwrap_or(""));
+    let transport = transport_for_path(&path);
+    let default_action = rest_action(&path);
+    let user_agent = request
+        .headers()
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| sanitize_log_text(value, 160));
+    let started = Instant::now();
+
+    let caller = match extract_caller(request.headers()) {
+        Ok(caller) => caller,
+        Err(err) => {
+            let message = err.message();
+            let response = caller_rejected_response(&path, &message);
+            let duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+            let mut log = ExternalCallLog::new(
+                UNDECLARED_CALLER,
+                transport,
+                method.as_str(),
+                &path,
+                default_action,
+            );
+            log.ts = unix_now();
+            log.query = query;
+            log.status = response.status().as_u16() as i64;
+            log.ok = false;
+            log.duration_ms = duration_ms;
+            log.user_agent = user_agent;
+            log.error = Some(message);
+            if let Err(err) = state.db.insert_external_call(&log) {
+                tracing::warn!("写入外部调用记录失败：{err:#}");
+            }
+            return response;
+        }
+    };
+
+    let response = next.run(request).await;
+    let status = response.status();
+    let meta = response
+        .extensions()
+        .get::<ExternalCallMeta>()
+        .cloned()
+        .unwrap_or_default();
+    let ok = status.is_success() && meta.error.is_none();
+    let error = meta.error.clone().or_else(|| {
+        if status.is_success() {
+            None
+        } else {
+            Some(format!("HTTP {}", status.as_u16()))
+        }
+    });
+    let action = meta
+        .action
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(default_action)
+        .to_string();
+
+    let mut log = ExternalCallLog::new(&caller, transport, method.as_str(), &path, action);
+    log.ts = unix_now();
+    log.query = query;
+    log.status = status.as_u16() as i64;
+    log.ok = ok;
+    log.duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    log.result_count = meta.result_count.map(|count| count.min(i64::MAX as usize) as i64);
+    log.user_agent = user_agent;
+    log.error = error;
+    if let Err(err) = state.db.insert_external_call(&log) {
+        tracing::warn!("写入外部调用记录失败：{err:#}");
+    }
     response
 }
 
@@ -261,7 +385,24 @@ async fn get_external_manifest(
         "description": "本地优先的多来源 PBR 贴图与 3D 模型资产库，提供只读检索入口。",
         "base_url": base,
         "read_only": true,
+        "caller_identity": {
+            "required": true,
+            "header": CALLER_HEADER_DISPLAY,
+            "example": "X-PolyForge-Caller: doubao",
+            "description": "所有外部 REST 与 MCP 请求都必须携带该请求头，明确声明调用方是谁（ASCII 名称，1–64 个字符，可包含字母、数字、空格与 _ - . / : @ + ( ) [ ]）。缺失、空白或非法时返回 HTTP 400（MCP 返回 JSON-RPC 错误），并记为“（未声明调用方）”；浏览器 CORS 预检 OPTIONS 除外。",
+            "logged": true
+        },
+        "call_log": {
+            "enabled": true,
+            "storage": "SQLite external_calls",
+            "retention": MAX_STORED_CALLS,
+            "view_endpoint": "/api/external/calls",
+            "view_methods": ["GET", "DELETE"],
+            "internal_only": true,
+            "notes": "仅内嵌工作台同源访问（不开放 CORS），用于查看与清空调用记录；记录调用方、通道、方法、路径、操作、查询、状态码、成功/失败、耗时、结果数、客户端与错误。"
+        },
         "external_api": {
+            "auth": format!("所有端点必须携带请求头 {CALLER_HEADER_DISPLAY}"),
             "search": {
                 "method": "GET / POST",
                 "path": "/api/search",
@@ -277,16 +418,23 @@ async fn get_external_manifest(
         "mcp": {
             "url": format!("{base}/mcp"),
             "transport": "streamable-http",
+            "required_headers": { CALLER_HEADER_DISPLAY: "doubao" },
             "protocol_versions": mcp::SUPPORTED_PROTOCOL_VERSIONS,
             "tools": mcp::tool_names(),
             "config_example": {
                 "mcpServers": {
-                    "polyforge": { "type": "http", "url": format!("{base}/mcp") }
+                    "polyforge": {
+                        "type": "http",
+                        "url": format!("{base}/mcp"),
+                        "headers": { CALLER_HEADER_DISPLAY: "doubao" }
+                    }
                 }
             }
         },
         "providers": providers,
         "notes": [
+            format!("所有外部 REST 接口与 MCP 端点都必须携带 {CALLER_HEADER_DISPLAY} 请求头声明调用方身份，例如 doubao、claude-code、my-script；缺失或非法返回 HTTP 400。"),
+            "每次外部调用（含未声明调用方的被拒请求与 MCP JSON-RPC 调用）都会写入本机 SQLite 调用记录，可在工作台「外部接入」页查看、筛选与清空。",
             "以上外部检索接口与 MCP 工具全部只读，不会创建下载任务、修改配置或删除资产。",
             "服务默认仅监听 127.0.0.1；如需局域网或公网访问，请通过反向代理并限制访问来源。",
             "默认检索本地目录缓存，速度快且不访问来源站点；refresh=true 或 POST /api/cache/refresh 可刷新目录。",
@@ -299,29 +447,100 @@ async fn get_external_manifest(
 async fn search_assets_get(
     State(state): State<AppState>,
     Query(params): Query<SearchParams>,
-) -> ApiResult<Json<SearchResponse>> {
-    Ok(Json(search(&state, &params).await?))
+) -> ApiResult<Response> {
+    let response = search(&state, &params).await?;
+    let total = response.total;
+    let rendered = attach_meta(
+        Json(response).into_response(),
+        ExternalCallMeta::new("检索").with_result_count(total),
+    );
+    Ok(rendered)
 }
 
 async fn search_assets_post(
     State(state): State<AppState>,
     Json(params): Json<SearchParams>,
-) -> ApiResult<Json<SearchResponse>> {
-    Ok(Json(search(&state, &params).await?))
+) -> ApiResult<Response> {
+    let response = search(&state, &params).await?;
+    let total = response.total;
+    let rendered = attach_meta(
+        Json(response).into_response(),
+        ExternalCallMeta::new("检索").with_result_count(total),
+    );
+    Ok(rendered)
 }
 
 async fn get_asset_detail_handler(
     State(state): State<AppState>,
     Path((provider_id, asset_id)): Path<(String, String)>,
-) -> ApiResult<Json<AssetDetailResponse>> {
-    Ok(Json(get_asset_detail(&state, &provider_id, &asset_id).await?))
+) -> ApiResult<Response> {
+    let detail = get_asset_detail(&state, &provider_id, &asset_id).await?;
+    Ok(attach_meta(
+        Json(detail).into_response(),
+        ExternalCallMeta::new("素材详情").with_result_count(1),
+    ))
 }
 
 async fn get_local_asset_handler(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> ApiResult<Json<LocalAssetDetail>> {
-    Ok(Json(get_local_asset_detail(&state, &id)?))
+) -> ApiResult<Response> {
+    let detail = get_local_asset_detail(&state, &id)?;
+    Ok(attach_meta(
+        Json(detail).into_response(),
+        ExternalCallMeta::new("本地资产详情").with_result_count(1),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// External call log (workbench same-origin management API, not CORS-exposed)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+struct ExternalCallsQuery {
+    caller: Option<String>,
+    transport: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct ExternalCallsResponse {
+    calls: Vec<ExternalCallLog>,
+    stats: ExternalCallStats,
+    limit: usize,
+    retention: usize,
+}
+
+async fn list_external_calls_handler(
+    State(state): State<AppState>,
+    Query(query): Query<ExternalCallsQuery>,
+) -> ApiResult<Json<ExternalCallsResponse>> {
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let caller = query
+        .caller
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let transport = query
+        .transport
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| *value == "rest" || *value == "mcp");
+    let calls = state.db.list_external_calls(limit, caller, transport)?;
+    let stats = state.db.external_call_stats()?;
+    Ok(Json(ExternalCallsResponse {
+        calls,
+        stats,
+        limit,
+        retention: MAX_STORED_CALLS,
+    }))
+}
+
+async fn clear_external_calls_handler(
+    State(state): State<AppState>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let deleted = state.db.clear_external_calls()?;
+    Ok(Json(json!({ "ok": true, "deleted": deleted })))
 }
 
 // ---------------------------------------------------------------------------
@@ -440,11 +659,17 @@ struct ProvidersResponse {
     roadmap: Vec<RoadmapProvider>,
 }
 
-async fn list_providers(State(state): State<AppState>) -> Json<ProvidersResponse> {
-    Json(ProvidersResponse {
-        active: state.providers.list(),
-        roadmap: Vec::new(),
-    })
+async fn list_providers(State(state): State<AppState>) -> Response {
+    let active = state.providers.list();
+    let count = active.len();
+    attach_meta(
+        Json(ProvidersResponse {
+            active,
+            roadmap: Vec::new(),
+        })
+        .into_response(),
+        ExternalCallMeta::new("来源列表").with_result_count(count),
+    )
 }
 
 async fn get_catalog(

@@ -9,9 +9,19 @@ export class ApiError extends Error {
 /**
  * Tiny fetch wrapper for the local PolyForge API.
  * Always throws ApiError with a human-readable Chinese message on failure.
+ * External-facing routes require X-PolyForge-Caller; the embedded workbench
+ * identifies itself as `polyforge-workbench` on every API request.
  */
 export async function api(path, options = {}) {
-  const init = { ...options, headers: { ...(options.headers || {}) } };
+  const headers = { ...(options.headers || {}) };
+  if (
+    typeof path === 'string' &&
+    path.startsWith('/api/') &&
+    !Object.keys(headers).some((key) => key.toLowerCase() === 'x-polyforge-caller')
+  ) {
+    headers['X-PolyForge-Caller'] = 'polyforge-workbench';
+  }
+  const init = { ...options, headers };
   if (init.body !== undefined && typeof init.body !== 'string' && !(init.body instanceof FormData)) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(init.body);

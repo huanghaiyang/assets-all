@@ -1,4 +1,5 @@
 use crate::api::AppState;
+use crate::external_calls::{attach_meta, ExternalCallMeta};
 use crate::models::AssetKind;
 use crate::search::{
     fetch_asset_files, get_asset_detail, get_local_asset_detail, search, SearchParams,
@@ -21,7 +22,7 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
 ];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 
-const INSTRUCTIONS: &str = "PolyForge 是本地优先的多来源 PBR 贴图与 3D 模型资产库。检索素材优先调用 search_assets；中文需求建议先转成英文关键词（例如 砖墙 -> brick wall、木地板 -> wood floor）；需要确认可用分辨率、格式与文件大小时调用 get_asset_files；查找已下载的本地资产用 search_library / get_library_asset。所有工具均为只读，不会创建下载任务或修改本地资产库。结果中的相对 URL 基于 PolyForge 服务地址解析。";
+const INSTRUCTIONS: &str = "PolyForge 是本地优先的多来源 PBR 贴图与 3D 模型资产库。所有外部请求必须通过 HTTP 头 X-PolyForge-Caller 明确声明调用方身份，缺失或非法会返回 HTTP 400；每次调用（含 MCP 工具调用）都会记入本机外部调用记录。检索素材优先调用 search_assets；中文需求建议先转成英文关键词（例如 砖墙 -> brick wall、木地板 -> wood floor）；需要确认可用分辨率、格式与文件大小时调用 get_asset_files；查找已下载的本地资产用 search_library / get_library_asset。所有工具均为只读，不会创建下载任务或修改本地资产库。结果中的相对 URL 基于 PolyForge 服务地址解析。";
 
 pub fn tool_names() -> Vec<&'static str> {
     vec![
@@ -419,43 +420,95 @@ async fn handle_tool_call(state: &AppState, params: &Value) -> Result<Value, (i6
     }
 }
 
+fn tool_result_count(result: &Value) -> Option<usize> {
+    let structured = result.get("structuredContent")?;
+    if let Some(total) = structured.get("total").and_then(Value::as_u64) {
+        return Some(total as usize);
+    }
+    for key in ["providers", "tools"] {
+        if let Some(items) = structured.get(key).and_then(Value::as_array) {
+            return Some(items.len());
+        }
+    }
+    if structured
+        .as_object()
+        .map(|object| !object.is_empty())
+        .unwrap_or(false)
+    {
+        return Some(1);
+    }
+    None
+}
+
+fn tool_error_text(result: &Value) -> Option<String> {
+    if !result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .or_else(|| Some("工具执行失败".to_string()))
+}
+
 /// MCP Streamable HTTP endpoint (stateless, single JSON response per POST).
 pub async fn mcp_post(State(state): State<AppState>, body: Bytes) -> Response {
     let value: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(_) => {
-            return jsonrpc_error(
-                StatusCode::BAD_REQUEST,
-                Value::Null,
-                -32700,
-                "Parse error: 请求体不是合法 JSON",
+            let message = "Parse error: 请求体不是合法 JSON";
+            return attach_meta(
+                jsonrpc_error(StatusCode::BAD_REQUEST, Value::Null, -32700, message),
+                ExternalCallMeta::new("MCP JSON-RPC").with_error(message),
             );
         }
     };
     if !value.is_object() {
-        return jsonrpc_error(
-            StatusCode::BAD_REQUEST,
-            Value::Null,
-            -32600,
-            "Invalid Request: 仅支持单个 JSON-RPC 请求对象",
+        let message = "Invalid Request: 仅支持单个 JSON-RPC 请求对象";
+        return attach_meta(
+            jsonrpc_error(StatusCode::BAD_REQUEST, Value::Null, -32600, message),
+            ExternalCallMeta::new("MCP JSON-RPC").with_error(message),
         );
     }
     let id = value.get("id").cloned();
     let Some(method) = value.get("method").and_then(Value::as_str) else {
-        return jsonrpc_error(
-            StatusCode::BAD_REQUEST,
-            id.unwrap_or(Value::Null),
-            -32600,
-            "Invalid Request: 缺少 method",
+        let message = "Invalid Request: 缺少 method";
+        return attach_meta(
+            jsonrpc_error(
+                StatusCode::BAD_REQUEST,
+                id.unwrap_or(Value::Null),
+                -32600,
+                message,
+            ),
+            ExternalCallMeta::new("MCP JSON-RPC").with_error(message),
         );
+    };
+
+    let params = value.get("params").cloned().unwrap_or(Value::Null);
+    let action = if method == "tools/call" {
+        let tool = params
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("unknown");
+        format!("mcp.tools/call · {tool}")
+    } else {
+        format!("mcp.{method}")
     };
 
     // JSON-RPC notifications (no id) receive 202 Accepted with no body.
     let Some(id) = id else {
-        return StatusCode::ACCEPTED.into_response();
+        return attach_meta(
+            StatusCode::ACCEPTED.into_response(),
+            ExternalCallMeta::new(action),
+        );
     };
 
-    let params = value.get("params").cloned().unwrap_or(Value::Null);
     let outcome: Result<Value, (i64, String)> = match method {
         "initialize" => Ok(initialize_result(&params)),
         "ping" => Ok(json!({})),
@@ -464,8 +517,26 @@ pub async fn mcp_post(State(state): State<AppState>, body: Bytes) -> Response {
         other => Err((-32601, format!("Method not found: {other}"))),
     };
     match outcome {
-        Ok(result) => jsonrpc_result(StatusCode::OK, id, result),
-        Err((code, message)) => jsonrpc_error(StatusCode::OK, id, code, &message),
+        Ok(result) => {
+            let mut meta = ExternalCallMeta::new(action);
+            if method == "tools/list" {
+                meta.result_count = result
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .map(Vec::len);
+            } else if method == "tools/call" {
+                if let Some(error) = tool_error_text(&result) {
+                    meta.error = Some(error);
+                } else {
+                    meta.result_count = tool_result_count(&result);
+                }
+            }
+            attach_meta(jsonrpc_result(StatusCode::OK, id, result), meta)
+        }
+        Err((code, message)) => attach_meta(
+            jsonrpc_error(StatusCode::OK, id, code, &message),
+            ExternalCallMeta::new(action).with_error(message),
+        ),
     }
 }
 
@@ -550,5 +621,38 @@ mod tests {
         assert_eq!(params.scope.as_deref(), Some("library"));
         assert_eq!(params.limit, Some(50));
         assert_eq!(params.q.as_deref(), Some("brick"));
+    }
+
+    #[test]
+    fn tool_results_expose_counts_and_soft_errors() {
+        let search = json!({
+            "content": [{ "type": "text", "text": "{}" }],
+            "structuredContent": { "total": 244, "returned": 3, "results": [] },
+            "isError": false
+        });
+        assert_eq!(tool_result_count(&search), Some(244));
+        assert!(tool_error_text(&search).is_none());
+
+        let providers = json!({
+            "structuredContent": { "providers": [{}, {}, {}] },
+            "isError": false
+        });
+        assert_eq!(tool_result_count(&providers), Some(3));
+
+        let detail = json!({
+            "structuredContent": { "provider": "polyhaven", "asset_id": "ArmChair_01" },
+            "isError": false
+        });
+        assert_eq!(tool_result_count(&detail), Some(1));
+
+        let failure = json!({
+            "content": [{ "type": "text", "text": "工具执行失败：缺少必填参数：provider" }],
+            "isError": true
+        });
+        assert_eq!(tool_result_count(&failure), None);
+        assert_eq!(
+            tool_error_text(&failure).as_deref(),
+            Some("工具执行失败：缺少必填参数：provider")
+        );
     }
 }

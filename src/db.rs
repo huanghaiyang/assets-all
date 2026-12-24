@@ -1,3 +1,6 @@
+use crate::external_calls::{
+    CallerStat, ExternalCallLog, ExternalCallStats, MAX_STORED_CALLS,
+};
 use crate::models::*;
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -56,6 +59,25 @@ CREATE TABLE IF NOT EXISTS library_assets (
     downloaded_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS external_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    caller TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    action TEXT NOT NULL DEFAULT '',
+    query TEXT,
+    status INTEGER NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 1,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    result_count INTEGER,
+    user_agent TEXT,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_external_calls_caller ON external_calls(caller);
+CREATE INDEX IF NOT EXISTS idx_external_calls_ts ON external_calls(ts DESC);
 "#;
 
 pub struct Db {
@@ -222,6 +244,26 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> Res
 
 const JOB_COLUMNS: &str = "id, spec_json, status, error, total_bytes, downloaded_bytes, total_files, completed_files, current_file, created_at, started_at, finished_at";
 const LIBRARY_COLUMNS: &str = "id, provider, asset_id, title, kind, resolution, format, dest_rel, size_bytes, file_count, cover_file, meta_json, files_json, groups_json, downloaded_at, updated_at";
+const EXTERNAL_CALL_COLUMNS: &str = "id, ts, caller, transport, method, path, action, query, status, ok, duration_ms, result_count, user_agent, error";
+
+fn read_external_call(row: &Row<'_>) -> rusqlite::Result<ExternalCallLog> {
+    Ok(ExternalCallLog {
+        id: row.get(0)?,
+        ts: row.get(1)?,
+        caller: row.get(2)?,
+        transport: row.get(3)?,
+        method: row.get(4)?,
+        path: row.get(5)?,
+        action: row.get(6)?,
+        query: row.get(7)?,
+        status: row.get(8)?,
+        ok: row.get::<_, i64>(9)? != 0,
+        duration_ms: row.get(10)?,
+        result_count: row.get(11)?,
+        user_agent: row.get(12)?,
+        error: row.get(13)?,
+    })
+}
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
@@ -531,5 +573,116 @@ impl Db {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         Ok((count.max(0) as usize, bytes.max(0) as u64))
+    }
+
+    // ---------- External call log ----------
+
+    pub fn insert_external_call(&self, call: &ExternalCallLog) -> Result<i64> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO external_calls (ts, caller, transport, method, path, action, query, status, ok, duration_ms, result_count, user_agent, error)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                call.ts,
+                call.caller,
+                call.transport,
+                call.method,
+                call.path,
+                call.action,
+                call.query,
+                call.status,
+                if call.ok { 1_i64 } else { 0_i64 },
+                call.duration_ms,
+                call.result_count,
+                call.user_agent,
+                call.error,
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        if id as usize > MAX_STORED_CALLS {
+            conn.execute(
+                "DELETE FROM external_calls WHERE id NOT IN (SELECT id FROM external_calls ORDER BY id DESC LIMIT ?1)",
+                params![MAX_STORED_CALLS as i64],
+            )?;
+        }
+        Ok(id)
+    }
+
+    pub fn list_external_calls(
+        &self,
+        limit: usize,
+        caller: Option<&str>,
+        transport: Option<&str>,
+    ) -> Result<Vec<ExternalCallLog>> {
+        let conn = self.lock()?;
+        let caller = caller.map(str::trim).filter(|value| !value.is_empty());
+        let transport = transport.map(str::trim).filter(|value| !value.is_empty());
+        let sql = format!(
+            "SELECT {EXTERNAL_CALL_COLUMNS} FROM external_calls
+             WHERE (?1 IS NULL OR caller = ?1) AND (?2 IS NULL OR transport = ?2)
+             ORDER BY id DESC LIMIT ?3"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            params![caller, transport, limit.clamp(1, 1000) as i64],
+            read_external_call,
+        )?;
+        let mut calls = Vec::new();
+        for row in rows {
+            calls.push(row?);
+        }
+        Ok(calls)
+    }
+
+    pub fn external_call_stats(&self) -> Result<ExternalCallStats> {
+        let conn = self.lock()?;
+        let (total, ok, rest_calls, mcp_calls, caller_count): (i64, i64, i64, i64, i64) =
+            conn.query_row(
+                "SELECT COUNT(*),
+                        COALESCE(SUM(CASE WHEN ok != 0 THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN transport = 'rest' THEN 1 ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN transport = 'mcp' THEN 1 ELSE 0 END), 0),
+                        COUNT(DISTINCT caller)
+                 FROM external_calls",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )?;
+        let mut stmt = conn.prepare(
+            "SELECT caller, COUNT(*) AS n, MAX(ts) FROM external_calls
+             GROUP BY caller ORDER BY n DESC, MAX(ts) DESC LIMIT 100",
+        )?;
+        let callers = stmt
+            .query_map([], |row| {
+                Ok(CallerStat {
+                    caller: row.get(0)?,
+                    count: row.get::<_, i64>(1)?.max(0) as usize,
+                    last_ts: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let total = total.max(0) as usize;
+        let ok = ok.max(0) as usize;
+        Ok(ExternalCallStats {
+            total,
+            ok,
+            failed: total.saturating_sub(ok),
+            rest_calls: rest_calls.max(0) as usize,
+            mcp_calls: mcp_calls.max(0) as usize,
+            caller_count: caller_count.max(0) as usize,
+            callers,
+        })
+    }
+
+    pub fn clear_external_calls(&self) -> Result<usize> {
+        let conn = self.lock()?;
+        Ok(conn.execute("DELETE FROM external_calls", [])?)
     }
 }

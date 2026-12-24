@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b212b"/>
+      <stop offset="1" stop-color="#090c11"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#f2a93b" stop-opacity=".48"/>
+      <stop offset=".55" stop-color="#f2a93b" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#f2a93b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="topFace" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#fff3d7"/>
+      <stop offset="1" stop-color="#f7b652"/>
+    </linearGradient>
+    <linearGradient id="leftFace" x1="0" y1="0" x2="0.5" y2="1">
+      <stop offset="0" stop-color="#ffcc70"/>
+      <stop offset="1" stop-color="#e08c2a"/>
+    </linearGradient>
+    <linearGradient id="rightFace" x1="0" y1="0" x2="0.5" y2="1">
+      <stop offset="0" stop-color="#d6862a"/>
+      <stop offset="1" stop-color="#894c16"/>
+    </linearGradient>
+    <filter id="cubeGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+    <filter id="sparkGlow" x="-150%" y="-150%" width="400%" height="400%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+  </defs>
+
+  <!-- Graphite tile with warm rim -->
+  <rect x="21" y="21" width="470" height="470" rx="112" fill="url(#tile)"/>
+  <rect x="21" y="21" width="470" height="470" rx="112" fill="url(#glow)"/>
+  <rect x="21" y="21" width="470" height="470" rx="112" fill="none" stroke="#f6b45a" stroke-opacity=".34" stroke-width="2.5"/>
+  <rect x="27" y="27" width="458" height="458" rx="106" fill="none" stroke="#ffe4b8" stroke-opacity=".10" stroke-width="1.2"/>
+
+  <!-- Isometric PBR cube -->
+  <polygon points="256,119 376,188 376,324 256,393 136,324 136,188" fill="#ffb044" opacity=".38" filter="url(#cubeGlow)"/>
+  <polygon points="256,119 376,188 256,256 136,188" fill="url(#topFace)"/>
+  <polygon points="136,188 256,256 256,393 136,324" fill="url(#leftFace)"/>
+  <polygon points="256,256 376,188 376,324 256,393" fill="url(#rightFace)"/>
+
+  <!-- Bevel seams and highlights -->
+  <path d="M136 188 L256 256 L376 188 M256 256 L256 393" fill="none" stroke="#180d06" stroke-opacity=".58" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M136 188 L256 119 L376 188" fill="none" stroke="#fff6e2" stroke-opacity=".45" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M136 188 L256 256 M256 256 L376 188" fill="none" stroke="#ffe8bc" stroke-opacity=".28" stroke-width="2.5" stroke-linejoin="round"/>
+  <polygon points="256,119 376,188 376,324 256,393 136,324 136,188" fill="none" stroke="#ffdca0" stroke-opacity=".62" stroke-width="4.5" stroke-linejoin="round"/>
+
+  <!-- Forge spark -->
+  <g transform="translate(406 112)">
+    <path d="M0 -36 L4.5 -4.5 L36 0 L4.5 4.5 L0 36 L-4.5 4.5 L-36 0 L-4.5 -4.5 Z" fill="#ffba52" opacity=".8" filter="url(#sparkGlow)"/>
+    <path d="M0 -17 L2 -2 L17 0 L2 2 L0 17 L-2 2 L-17 0 L-2 -2 Z" fill="#fff6e2" fill-opacity=".96"/>
+  </g>
+  <circle cx="433" cy="134" r="4.6" fill="#ffd082" fill-opacity=".84"/>
+  <circle cx="371" cy="75" r="3" fill="#ffd082" fill-opacity=".62"/>
+</svg>

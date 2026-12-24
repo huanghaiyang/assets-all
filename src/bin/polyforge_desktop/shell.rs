@@ -1,4 +1,4 @@
-use cpui::{App, Bitmap, Color, IconName, Style, Ui};
+use cpui::{App, Bitmap, IconName, Style, Ui};
 use std::path::PathBuf;
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
@@ -472,42 +472,14 @@ fn ensure_clip_children(ui: &Ui<'_>) {
 
 fn ensure_clip_children_fallback() {}
 
-pub fn app_icon() -> Option<Bitmap> {
-    let size = 64u32;
-    let mut px = vec![0u8; (size * size * 4) as usize];
-    for y in 0..size {
-        for x in 0..size {
-            let fx = x as f32 / (size - 1) as f32;
-            let fy = y as f32 / (size - 1) as f32;
-            let dx = (fx - 0.5).abs();
-            let dy = (fy - 0.5).abs();
-            let corner = (dx - 0.34).max(0.0).powi(2) + (dy - 0.34).max(0.0).powi(2);
-            let inside = corner <= 0.06 * 0.06 && dx <= 0.48 && dy <= 0.48;
-            let idx = ((y * size + x) * 4) as usize;
-            if inside {
-                let glow = 1.0 - ((fx - 0.35).powi(2) + (fy - 0.3).powi(2)).sqrt() * 0.7;
-                px[idx] = (230.0 + 25.0 * glow).min(255.0) as u8;
-                px[idx + 1] = (150.0 + 40.0 * glow).min(255.0) as u8;
-                px[idx + 2] = (36.0 + 28.0 * glow).min(255.0) as u8;
-                px[idx + 3] = 255;
-                let cx = (fx - 0.5) * 2.0;
-                let cy = (fy - 0.5) * 2.0;
-                let diamond = cx.abs() * 0.9 + cy.abs() * 0.55 < 0.42;
-                let stem = cx.abs() < 0.06 && cy > -0.3 && cy < 0.32;
-                let arms = (cy + 0.02).abs() < 0.055 && cx.abs() < 0.3 && cy < 0.05;
-                if diamond && !(stem || arms) && cy < 0.36 {
-                    px[idx] = 24;
-                    px[idx + 1] = 22;
-                    px[idx + 2] = 20;
-                }
-            }
-        }
-    }
-    Bitmap::from_rgba(size, size, px)
-}
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 
-/// Unused placeholder to keep Color imported when debug helpers are trimmed.
-#[allow(dead_code)]
-fn _accent() -> Color {
-    Color::hex(0xF2A93B)
+/// Brand icon shown in the CPUI window title bar and taskbar.
+/// The same artwork is embedded as a Windows `.ico` resource in `build.rs`,
+/// so Explorer, shortcuts and the taskbar all display one consistent logo.
+pub fn app_icon() -> Option<Bitmap> {
+    let decoded = image::load_from_memory(APP_ICON_PNG).ok()?;
+    let rgba = decoded.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Bitmap::from_rgba(width, height, rgba.into_raw())
 }

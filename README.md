@@ -1,4 +1,4 @@
-# PolyForge · PBR 贴图与 3D 资产工坊
+# <img src="assets/icon.png" width="52" alt="PolyForge 图标"> PolyForge · PBR 贴图与 3D 资产工坊
 
 > 本地优先（local-first）的多来源 PBR 贴图与 3D 模型采集、下载、归档与预览工作台。
 > **Rust + Axum + SQLite + Three.js**，单个主服务可执行文件内嵌完整中文界面，已接入 **Poly Haven、ambientCG、Poly Pizza、Sketchfab、CGBookcase、TextureCan、ShareTextures、Kenney、Smithsonian 3D** 九个来源；同时提供 **CPUI 原生桌面版** `polyforge-desktop`，用 CPUI 外壳内嵌 WebView2 直接加载同一套 Web 工作台。
@@ -142,7 +142,7 @@ PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断�
 
 ### 环境要求
 - **Rust** stable（edition 2021），推荐通过 [rustup](https://rustup.rs) 安装。
-- Windows 10/11（已验证）、Linux、macOS 均可编译运行。
+- Windows 10/11（已验证）、Linux、macOS 均可编译运行；Windows 构建嵌入 exe 图标需要 Windows SDK 的 `rc.exe`（Visual Studio Build Tools / Windows SDK 自带，`winresource` 会自动定位），非 Windows 平台 `build.rs` 自动跳过图标资源步骤。
 - **无需 Node.js**：前端为原生 ES Modules，Three.js 已内置于 `web/vendor/three/`，并由 `rust-embed` 在编译期嵌入可执行文件。
 
 ### 一键启动（Windows）
@@ -191,6 +191,7 @@ cargo build --release --features desktop --bin polyforge-desktop
 - **全部业务页面直接复用 Web 工作台**：发现资源、下载任务、本地资产库、添加贴图弹窗、来源站点、外部接入、设置与数据迁移都是同一套页面与接口；桌面版运行期间，同一端口也照常提供外部 MCP/REST 检索入口。
 - **容错与边界**：WebView2 创建失败时显示中文引导页（错误详情、WebView2 Runtime 安装提示、「在浏览器打开工作台」「重试内嵌视图」「打开数据目录」按钮）；站外链接用系统默认浏览器打开；WebView2 用户数据独立保存在 `<home>/data/webview`，不污染 exe 目录、避免多实例争用默认 profile；Release 构建使用 Windows GUI 子系统（不弹出黑色控制台窗口），启动失败弹出原生中文错误消息框；Windows 10/11 需已安装 WebView2 Runtime（Win11 通常已内置）。
 - **主目录自动解析**：`--home` > 环境变量 `POLYFORGE_HOME` > 当前目录向上查找含 `Cargo.toml` 与 `web/` 的项目根 > 可执行文件目录向上查找项目根 > 可执行文件所在目录。因此从 `target\release` 双击或经快捷方式启动时，也会自动使用项目根目录的 `config.json` / `data/` / `library/`。
+- **品牌图标**：`assets/icon.svg` 为矢量源稿（深石墨圆角底 + 琥珀色等距 PBR 立方体与锻造星芒），`assets/icon-512.png` / `assets/icon.png` 为窗口与文档图标，`assets/icon.ico` 包含 16 / 20 / 24 / 32 / 40 / 48 / 64 / 128 / 256 九档尺寸；`build.rs` 通过 `winresource` 在编译期把 `icon.ico` 与产品名、文件描述等版本信息写入 Windows 可执行文件资源（`polyforge.exe` 与 `polyforge-desktop.exe` 均生效）；CPUI 窗口读取 `icon.png` 作为标题栏 / 任务栏图标，Web 工作台 `favicon.svg` 使用同一套设计，因此任务栏、Explorer、快捷方式与浏览器标签页展示统一品牌标识。
 - 桌面版可选参数：`--home <DIR>`、`--host <HOST>`（默认 `127.0.0.1`）、`--port <PORT>`（默认 `8787`，`0` 表示随机端口）。
 
 ### 来源账号与 API 凭证
@@ -244,6 +245,8 @@ assets-all/
 ├─ README.md
 ├─ start.ps1 / start.bat          # 一键启动浏览器工作台（主服务）
 ├─ start-desktop.ps1 / .bat       # 一键启动桌面版（CPUI 外壳 + 内嵌 WebView2）
+├─ build.rs                       # 编译期写入 Windows 图标资源与产品版本信息（winresource）
+├─ assets/                        # 品牌图标：icon.svg 源稿、icon.png / icon-*.png、icon.ico（16–256px 九档）
 ├─ config.json                    # 运行时生成（含本地凭证，不入库）
 ├─ src/
 │  ├─ main.rs                     # CLI 解析、日志、启动 Axum 与浏览器
@@ -275,8 +278,9 @@ assets-all/
 │  ├─ db.rs                       # SQLite 持久化（任务、任务文件归档/鉴权列、本地资产索引）
 │  └─ error.rs                    # 统一 API 错误
 ├─ web/
-│  ├─ index.html                  # 工作台骨架 + importmap
+│  ├─ index.html                  # 工作台骨架 + importmap + favicon 引用
 │  ├─ assets/
+│  │  ├─ favicon.svg              # 与桌面端一致的品牌图标（矢量）
 │  │  ├─ app.css                  # 深色石墨 + 琥珀/青色主题、来源标签、凭证卡片、响应式样式
 │  │  ├─ app.js                   # 状态、hash 路由、轮询、抽屉/弹窗、全局搜索、来源状态
 │  │  ├─ api.js / ui.js           # API 封装与通用 UI 工具
@@ -543,6 +547,7 @@ Get-ChildItem web\assets\*.js | ForEach-Object {
 - **浏览器交互（本机 Chrome 无头 1440×1000 + CDP）**：九个来源标签切换；CGBookcase 默认 4K PNG 全通道勾选；TextureCan 默认 4K ZIP 全通道；ShareTextures 贴图默认 4K PNG 全通道、模型默认 source FBX；Kenney 默认原始资源包 ZIP；Smithsonian 多格式模型默认 standard GLB（7.23 MB）并列出 glTF / OBJ / USDZ；ambientCG / Sketchfab / Poly Pizza 既有交互、设置页数据迁移与来源页九卡片、本地资产库均正常。
 - **添加本地贴图（真实 multipart HTTP + 单测）**：上传 5 张 128×128 PNG（`Brick_Wall_006_4K_Diffuse / NormalGL / Roughness / AO / Metal`）到 `POST /api/library/import-texture`，HTTP 200；自动识别 `groups=diffuse,nor_gl,rough,ao,metal`、`resolution=128x128`、`format=png`、`has_cover=true`；标题留空时自动推断为 `Brick Wall 006`（资产目录 `library/manual/textures/brick-wall-006-<suffix>/`），手动指定标题时保留中文标题；`cover` 与 `raw/<文件>` 均返回 HTTP 200；`GET /api/search?scope=library` 与 MCP `get_library_asset` 能检索到导入资产；`DELETE /api/library/{id}` 后目录与索引一并清理、`.staging` 无残留。前端 `web/assets/*.js` 语法检查 0 失败；桌面版 Web 工作台内实际点击侧边栏「本地资产库」与「添加贴图」弹窗验证交互。
 - **CPUI 桌面版（Release 实测）**：`cargo build --release --features desktop --bin polyforge-desktop` 构建成功；PE 子系统为 Windows GUI（无黑色控制台窗口）；在用户桌面会话启动 `target\release\polyforge-desktop.exe` 后，CPUI 顶栏（Logo、`CPUI 桌面版` 徽章、「网页工作台已连接」绿色徽章、后退/刷新/在浏览器打开/数据目录/网页目录按钮）与下方 WebView2 加载的完整 Web 工作台均正常渲染；WebView2 用户数据隔离到 `<home>/data/webview`，避免多实例争用默认 profile；从无关工作目录（`C:\Windows`）启动并传 `--port 8899` 时，主目录自动解析到项目根目录，内嵌服务 `/api/overview` 返回项目本地库（56 项资产），再经该端口完成一次真实贴图导入 → 封面/原始文件检查 → MCP 本地检索 → 删除清理全链路；`target\release\polyforge.exe` 主服务已重建并通过隔离主目录的导入接口验证。
+- **品牌图标（Release 实测）**：`assets/icon.svg`、`assets/icon.png`、`assets/icon-512.png` 与 `assets/icon.ico`（16 / 20 / 24 / 32 / 40 / 48 / 64 / 128 / 256 九档）已生成并校验可回读；桌面版与主服务 Release exe 均通过 `build.rs` + `winresource` 嵌入图标与版本信息（`ProductName=PolyForge`、`FileDescription=PolyForge — PBR 贴图与 3D 资产工坊`），`ExtractAssociatedIcon` 从两个 exe 均提取到 32×32 琥珀立方体图标；桌面窗口 `WM_GETICON` 返回有效图标句柄；`web/assets/favicon.svg` 与桌面端使用同一设计；45 个单元测试与 10 个前端模块语法检查全部通过。
 - 前端 ES Module（10 个文件，含 discover.js、external.js、library.js）语法检查全部通过。
 
 ### 验证范围说明

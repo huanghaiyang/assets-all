@@ -5,6 +5,10 @@ use crate::config::{
 use crate::db::Db;
 use crate::downloads::JobManager;
 use crate::error::{ApiResult, AppError};
+use crate::import::{
+    finalize_staged_import, make_unique_name, sanitize_upload_name, MAX_IMPORT_FILES,
+    MAX_IMPORT_FILE_BYTES, MAX_IMPORT_TOTAL_BYTES,
+};
 use crate::library::{
     asset_dir, content_type_for, detail_from_record, open_path_in_file_manager,
     summary_from_record,
@@ -38,6 +42,7 @@ use axum::{Json, Router};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -164,6 +169,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/downloads/{id}/cancel", post(cancel_download))
         .route("/api/downloads/{id}/retry", post(retry_download))
         .route("/api/library", get(list_library))
+        .route("/api/library/import-texture", post(import_texture))
         .route("/api/library/export", get(export_library))
         .route("/api/library/verify", post(verify_library))
         .route("/api/library/{id}", get(get_library_asset).delete(delete_library_asset))
@@ -822,6 +828,114 @@ struct LibraryParams {
     kind: Option<String>,
     sort: Option<String>,
     provider: Option<String>,
+}
+
+/// Import user-supplied PBR texture maps via multipart upload. Used by the web
+/// workbench's "添加贴图" dialog and, since the desktop app embeds the same web
+/// workbench, by the CPUI desktop app as well.
+async fn import_texture(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> ApiResult<Json<LocalAssetDetail>> {
+    let staging = state
+        .paths
+        .staging_dir()
+        .join(format!("upload-{}", uuid::Uuid::new_v4().simple()));
+    tokio::fs::create_dir_all(&staging).await?;
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut used: HashSet<String> = HashSet::new();
+    let mut title: Option<String> = None;
+    let mut total_bytes: u64 = 0;
+
+    let stream_result: ApiResult<()> = async {
+        loop {
+            let mut field = match multipart.next_field().await {
+                Ok(Some(field)) => field,
+                Ok(None) => break,
+                Err(e) => return Err(AppError::bad_request(format!("上传数据解析失败：{e}"))),
+            };
+            let field_name = field.name().unwrap_or("").to_string();
+            let file_name = field.file_name().map(str::to_string);
+            if file_name.is_none() && field_name == "title" {
+                let text = field
+                    .text()
+                    .await
+                    .map_err(|e| AppError::bad_request(format!("读取标题失败：{e}")))?;
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    title = Some(trimmed.chars().take(120).collect());
+                }
+                continue;
+            }
+            let Some(original) = file_name else {
+                continue;
+            };
+            let stored = sanitize_upload_name(&original).ok_or_else(|| {
+                AppError::bad_request(format!(
+                    "不支持的贴图格式：{original}（支持 png / jpg / webp / tga / bmp / tif / exr / hdr）"
+                ))
+            })?;
+            if entries.len() >= MAX_IMPORT_FILES {
+                return Err(AppError::bad_request(format!(
+                    "一次最多添加 {MAX_IMPORT_FILES} 个贴图文件"
+                )));
+            }
+            let stored = make_unique_name(&mut used, stored);
+            let path = staging.join(&stored);
+            let mut file = tokio::fs::File::create(&path)
+                .await
+                .map_err(|e| AppError::internal(format!("保存上传文件失败：{e}")))?;
+            let mut file_bytes = 0u64;
+            loop {
+                match field.chunk().await {
+                    Ok(Some(chunk)) => {
+                        file_bytes += chunk.len() as u64;
+                        total_bytes += chunk.len() as u64;
+                        if file_bytes > MAX_IMPORT_FILE_BYTES {
+                            return Err(AppError::bad_request(format!(
+                                "单个贴图文件不能超过 {} MB",
+                                MAX_IMPORT_FILE_BYTES / 1024 / 1024
+                            )));
+                        }
+                        if total_bytes > MAX_IMPORT_TOTAL_BYTES {
+                            return Err(AppError::bad_request(
+                                "一次导入的贴图总大小不能超过 4 GB",
+                            ));
+                        }
+                        file.write_all(&chunk).await.map_err(|e| {
+                            AppError::internal(format!("写入上传文件失败：{e}"))
+                        })?;
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        return Err(AppError::bad_request(format!("读取上传文件失败：{e}")))
+                    }
+                }
+            }
+            file.flush()
+                .await
+                .map_err(|e| AppError::internal(format!("写入上传文件失败：{e}")))?;
+            if file_bytes == 0 {
+                return Err(AppError::bad_request(format!("贴图文件为空：{original}")));
+            }
+            entries.push((stored, original));
+        }
+        if entries.is_empty() {
+            return Err(AppError::bad_request("请至少选择一个贴图文件"));
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Err(e) = stream_result {
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        return Err(e);
+    }
+    let result = finalize_staged_import(&state, staging.clone(), entries, title).await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+    }
+    Ok(Json(result?))
 }
 
 async fn list_library(

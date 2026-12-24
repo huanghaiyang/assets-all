@@ -40,28 +40,34 @@ fn resolve_home(explicit: Option<PathBuf>) -> PathBuf {
         }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if cwd.join("Cargo.toml").is_file() && cwd.join("web").is_dir() {
-        return cwd;
+    if let Some(root) = find_project_root(&cwd) {
+        return root;
     }
-    // When launched from target/debug or target/release, walk up to the project root.
-    let mut probe = cwd.as_path();
-    for _ in 0..4 {
-        match probe.parent() {
-            Some(parent) => {
-                probe = parent;
-                if probe.join("Cargo.toml").is_file() && probe.join("web").is_dir() {
-                    return probe.to_path_buf();
-                }
-            }
-            None => break,
-        }
-    }
+    // Launchers may start the binary with an unrelated working directory, so
+    // also walk up from the executable location before falling back to its dir.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            if let Some(root) = find_project_root(dir) {
+                return root;
+            }
             return dir.to_path_buf();
         }
     }
     cwd
+}
+
+fn find_project_root(start: &std::path::Path) -> Option<PathBuf> {
+    let mut probe = start;
+    for _ in 0..5 {
+        if probe.join("Cargo.toml").is_file() && probe.join("web").is_dir() {
+            return Some(probe.to_path_buf());
+        }
+        match probe.parent() {
+            Some(parent) => probe = parent,
+            None => break,
+        }
+    }
+    None
 }
 
 fn launch_browser(url: &str) -> Result<()> {

@@ -1,9 +1,9 @@
 # PolyForge · PBR 贴图与 3D 资产工坊
 
 > 本地优先（local-first）的多来源 PBR 贴图与 3D 模型采集、下载、归档与预览工作台。
-> **Rust + Axum + SQLite + Three.js**，单个可执行文件内嵌完整中文界面，已接入 **Poly Haven、ambientCG、Poly Pizza、Sketchfab、CGBookcase、TextureCan、ShareTextures、Kenney、Smithsonian 3D** 九个来源。
+> **Rust + Axum + SQLite + Three.js**，单个主服务可执行文件内嵌完整中文界面，已接入 **Poly Haven、ambientCG、Poly Pizza、Sketchfab、CGBookcase、TextureCan、ShareTextures、Kenney、Smithsonian 3D** 九个来源；同时提供 **CPUI 原生桌面版** `polyforge-desktop`，用 CPUI 外壳内嵌 WebView2 直接加载同一套 Web 工作台。
 
-PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断点续传或鉴权下载 → ZIP 自动解压 → MD5 校验 → 归档入库 → 本地实时预览」收拢到一条工具链里。所有数据、索引与素材都保存在本机；前端资源（包括 Three.js、OBJ/MTL 加载器）全部本地提供，不依赖任何 CDN。同时提供只读的 **REST 与 MCP 检索入口**，供豆包、大模型、Agent 或其他程序直接检索九站目录与本地资产库。
+PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断点续传或鉴权下载 → ZIP 自动解压 → MD5 校验 → 归档入库 → 本地实时预览」收拢到一条工具链里，也支持把**本地自有 PBR 贴图集**一键「添加贴图」入库（自动识别通道、推断标题/分辨率并生成封面）。所有数据、索引与素材都保存在本机；前端资源（包括 Three.js、OBJ/MTL 加载器）全部本地提供，不依赖任何 CDN。同时提供只读的 **REST 与 MCP 检索入口**，供豆包、大模型、Agent 或其他程序直接检索九站目录与本地资产库。
 
 ---
 
@@ -90,6 +90,14 @@ PolyForge 把「多来源逛素材站 → 挑选分辨率/格式/通道 → 断�
 - 完整性校验：逐个检查本地目录、文件是否存在、大小是否与索引一致，输出校验报告。
 - 文件明细表展示相对路径、通道 / 格式、大小与 MD5；本地资产详情展示来源站点、许可、实际作者、点赞 / 浏览 / 下载量等元信息。
 
+### 添加本地贴图（自有 PBR 贴图集）
+- 本地资产库工具栏「**添加贴图**」打开导入弹窗：可一次多选同一套贴图的各个通道（单次最多 256 个文件；支持 PNG / JPG / WebP / TGA / BMP / TIF / EXR / HDR；单文件 ≤ 512 MB、总计 ≤ 4 GB），选中后实时列出文件清单与识别到的通道类型。
+- **标题自动推断**：名称留空时去掉通道与分辨率后缀生成可读标题（如 `Brick_Wall_006_4K_Diffuse.png` → `Brick Wall 006`），也可手动填写（最多 120 字）。
+- **通道自动识别**：按文件名关键词归入 PBR 通道——`BaseColor / Albedo / Diffuse`、`NormalGL`、`NormalDX`、`Roughness`、`AO / AmbientOcclusion`、`Metalness / Metallic`、`ARM / ORM`（打包）、`Displacement / Height / Bump`、`Emissive`、`Alpha / Opacity`、`Specular`、`Preview`；与下载归档共用同一套通道分组键，可直接用于材质球预览。
+- **入库流程**：文件先进入 `library/.staging/upload-<uuid>/` 暂存并流式限制体积 → 计算 MD5 → 优先以漫反射图生成 512px 封面并推断分辨率（可解码为常见格式时输出如 `2k` / `4096x4096`，仅 EXR/HDR 等无法解码时记为 `original` 且不生成封面）→ 原子提交到 `library/manual/textures/<slug>-<suffix>/` 并写入 SQLite；原始文件不会被修改或删除。
+- 导入资产标记为 `provider=manual`、`categories=["手动添加"]`、`license="本地素材 / 用户自有"`，可像下载的资产一样搜索、PBR 材质球预览、完整性校验、导出清单、外部检索与数据迁移。导入成功后自动刷新列表并打开详情抽屉。
+- 同一能力也暴露为 `POST /api/library/import-texture`（`multipart/form-data`：可重复的 `files` 字段 + 可选 `title`），本机脚本或其他程序可直接调用。
+
 ### 本地实时预览（Three.js 0.170，本地内置）
 - **PBR 贴图材质球**：支持 Diffuse（sRGB）、Normal（优先 OpenGL，自动回退 DirectX）、Roughness、Metalness、AO、ARM 打包与 Displacement，重复平铺 2×2；ambientCG 解压包可直接按文件名映射到对应通道。
 - **3D 模型**：
@@ -164,6 +172,27 @@ cargo build --release
 ```
 默认启动后访问 **http://127.0.0.1:8787**。首次打开会后台同步各来源目录（需凭证的来源在配置凭证后同步），并在「发现资源」页展示。
 
+### 桌面版（CPUI 外壳 + 内嵌 Web 工作台）
+- 桌面版 `polyforge-desktop` 由可选的 `desktop` feature 构建（默认关闭，不影响纯浏览器 / 主服务构建），启动脚本：
+```powershell
+# PowerShell 7
+.\start-desktop.ps1
+
+# 或 CMD（无控制台窗口）
+start-desktop.bat
+```
+手动编译与运行：
+```powershell
+cargo build --release --features desktop --bin polyforge-desktop
+.\target\release\polyforge-desktop.exe --home D:\sgames\assets-all
+```
+- **结构**：桌面进程内启动同一套 Axum 本地服务（默认 `127.0.0.1:8787`，端口被占用时自动回退到随机空闲端口），等待端口可连接后，用 **CPUI 0.4.3** 绘制 52px 原生顶栏、用 **wry 0.58 / WebView2** 创建子窗口加载 `http://127.0.0.1:<port>/`。窗口默认 1480×940、最小 1100×720，深色主题 + 琥珀强调色（`#F2A93B`）、中文 locale。
+- **CPUI 顶栏**：Logo 与「PolyForge」标题、`CPUI 桌面版` / `内嵌 Web 工作台` 徽章、连接状态徽章（「网页工作台已连接」/「内嵌网页视图不可用」），以及「后退」「刷新」「在浏览器打开」「数据目录」「网页目录」按钮；WebView 尺寸与位置随窗口大小自动同步。
+- **全部业务页面直接复用 Web 工作台**：发现资源、下载任务、本地资产库、添加贴图弹窗、来源站点、外部接入、设置与数据迁移都是同一套页面与接口；桌面版运行期间，同一端口也照常提供外部 MCP/REST 检索入口。
+- **容错与边界**：WebView2 创建失败时显示中文引导页（错误详情、WebView2 Runtime 安装提示、「在浏览器打开工作台」「重试内嵌视图」「打开数据目录」按钮）；站外链接用系统默认浏览器打开；WebView2 用户数据独立保存在 `<home>/data/webview`，不污染 exe 目录、避免多实例争用默认 profile；Release 构建使用 Windows GUI 子系统（不弹出黑色控制台窗口），启动失败弹出原生中文错误消息框；Windows 10/11 需已安装 WebView2 Runtime（Win11 通常已内置）。
+- **主目录自动解析**：`--home` > 环境变量 `POLYFORGE_HOME` > 当前目录向上查找含 `Cargo.toml` 与 `web/` 的项目根 > 可执行文件目录向上查找项目根 > 可执行文件所在目录。因此从 `target\release` 双击或经快捷方式启动时，也会自动使用项目根目录的 `config.json` / `data/` / `library/`。
+- 桌面版可选参数：`--home <DIR>`、`--host <HOST>`（默认 `127.0.0.1`）、`--port <PORT>`（默认 `8787`，`0` 表示随机端口）。
+
 ### 来源账号与 API 凭证
 - **Poly Pizza**：在 [poly.pizza/settings/api](https://poly.pizza/settings/api) 创建免费 App 获取 API Key，粘贴到「设置 → 来源账号与 API 凭证」，或设置环境变量 `POLY_PIZZA_API_KEY`。
 - **Sketchfab**：在 [sketchfab.com/settings/password](https://sketchfab.com/settings/password) 复制 API Token，粘贴到「设置 → 来源账号与 API 凭证」，或设置环境变量 `SKETCHFAB_API_TOKEN`（兼容 `SKETCHFAB_TOKEN`）。
@@ -213,12 +242,17 @@ cargo build --release
 assets-all/
 ├─ Cargo.toml / Cargo.lock
 ├─ README.md
-├─ start.ps1 / start.bat          # 一键启动脚本
+├─ start.ps1 / start.bat          # 一键启动浏览器工作台（主服务）
+├─ start-desktop.ps1 / .bat       # 一键启动桌面版（CPUI 外壳 + 内嵌 WebView2）
 ├─ config.json                    # 运行时生成（含本地凭证，不入库）
 ├─ src/
 │  ├─ main.rs                     # CLI 解析、日志、启动 Axum 与浏览器
 │  ├─ lib.rs                      # 模块导出
+│  ├─ bin/polyforge_desktop/
+│  │  ├─ main.rs                  # 桌面入口：解析主目录/端口、启动内嵌服务、CPUI 窗口与主题、错误弹窗
+│  │  └─ shell.rs                 # CPUI 顶栏 + wry WebView2 子窗口、失败引导页、外链/目录打开、应用图标
 │  ├─ api.rs                      # REST API、外部只读路由与 CORS、能力清单、图片代理、应用装配
+│  ├─ import.rs                   # 添加本地贴图：暂存、通道/标题/分辨率推断、封面生成、原子入库
 │  ├─ search.rs                   # 外部统一检索：跨来源聚合、评分排序、本地库注释、详情/文件清单辅助
 │  ├─ mcp.rs                      # MCP Streamable HTTP 服务：initialize / tools/list / tools/call 与 6 个只读工具
 │  ├─ config.rs                   # 配置、环境变量凭证与目录解析
@@ -259,7 +293,8 @@ assets-all/
 │  ├─ polyforge.db
 │  ├─ cache/catalog_<provider>_{textures,models}.json
 │  ├─ exports/polyforge-migration-<unix>.zip
-│  └─ migration/                  # 迁移包导入上传暂存（导入结束自动清理）
+│  ├─ migration/                  # 迁移包导入上传暂存（导入结束自动清理）
+│  └─ webview/                    # 桌面版 WebView2 用户数据目录
 ├─ library/                       # 运行时生成：已归档资产
 │  └─ <provider>/<textures|models>/<asset_id>/<resolution>_<format>/
 └─ .tmp/                          # 本地日志、临时文件、测试产物（已 gitignore）
@@ -276,14 +311,16 @@ assets-all/
    │  MCP：POST /mcp  ·  REST：GET/POST /api/search、详情、文件清单（只读，CORS）
    ▼
 ┌──────────────────────────────────────────────────────────────────┐
-│ 浏览器工作台（中文界面，原生 ES Modules + Three.js 本地资源）       │
-│ 发现资源 │ 下载任务 │ 本地资产库 │ 来源站点 │ 外部接入 │ 设置       │
+│ 桌面版 polyforge-desktop（CPUI 原生顶栏 + wry WebView2 子窗口）    │
+│ 或默认浏览器 ──► Web 工作台（中文界面，原生 ES Modules + Three.js） │
+│ 发现资源 │ 下载任务 │ 本地资产库（含 添加贴图）│ 来源站点 │ 外部接入 │ 设置 │
 └───────────────────────────┬──────────────────────────────────────┘
                             │ REST /api/*（同源，本地 127.0.0.1）
 ┌───────────────────────────▼──────────────────────────────────────┐
 │                     Axum 本地服务（Rust）                          │
 │                                                                  │
 │  SearchService / MCP（search.rs、mcp.rs）── 只读，读取缓存与本地库 │
+│  Import（import.rs）── 本地贴图集暂存 / 通道识别 / 封面 / 原子入库 │
 │  CatalogService ──► ProviderRegistry ──► AssetProvider trait      │
 │       │                    │                  │                   │
 │       │                    │                  ├─ PolyHavenProvider │
@@ -309,6 +346,8 @@ assets-all/
 ```
 
 **下载归档流程**：`POST /api/downloads` 创建任务 → 入队等待并发槽位 → 在 `library/.staging/<job_id>/` 下载（逐文件 Range 续传或单包 ZIP，必要时注入来源鉴权头）并流式 MD5 → 失败自动重试 → 校验大小与 MD5 → 如声明了归档计划则安全解压并识别通道 → 生成 `cover.*` 与 `polyforge.asset.json` → 原子移动/替换到正式资产目录 → 写入 SQLite 本地库 → 前端轮询到 `completed` 后刷新概览与本地库。
+
+**添加本地贴图流程**：工作台弹窗多选文件 → `POST /api/library/import-texture`（`multipart/form-data`）把文件流式写入 `library/.staging/upload-<uuid>/` 并限制数量与体积 → 按文件名识别通道、推断标题 → 计算 MD5 → 优先以漫反射图解码尺寸并生成 512px `cover.png` → 原子移动到 `library/manual/textures/<slug>-<suffix>/` → 写入 SQLite 本地资产索引与 `polyforge.asset.json` → 返回 `LocalAssetDetail`，前端刷新并打开详情抽屉。
 
 **外部检索流程**：外部程序调用 `POST /mcp`（`tools/call`）或 `GET/POST /api/search` → `search.rs` 将关键词做 AND 分词评分，合并 9 个来源的目录缓存（在线）与 SQLite 本地库（本地） → 本地已有资产优先并标注 `in_library` / `library_ids` → 按需调用 `GET /api/assets/{provider}/{asset_id}`、`GET /api/assets/{provider}/{asset_id}/files` 或 `GET /api/local-assets/{id}` 获取文件清单与本地路径。整条链路只读，不创建下载任务、不修改本地库。
 
@@ -369,6 +408,7 @@ impl AssetProvider for OpenGameArtProvider {
 | `DELETE` | `/api/downloads/{id}` | 删除任务记录 |
 | `POST` | `/api/downloads/clear-finished` | 清除已完成/失败/取消的任务记录 |
 | `GET` | `/api/library` | 本地资产库列表 |
+| `POST` | `/api/library/import-texture` | **添加本地贴图集**（`multipart/form-data`：可重复的 `files` 文件字段 + 可选 `title`）：最多 256 个文件、单文件 ≤ 512 MB、总计 ≤ 4 GB；支持 png/jpg/jpeg/webp/tga/bmp/tif/tiff/exr/hdr；自动识别通道、推断标题/分辨率、生成封面并入库，返回 `LocalAssetDetail` |
 | `GET` | `/api/library/{id}` | 本地资产详情（含文件与 MD5） |
 | `GET` | `/api/library/{id}/cover` | 本地资产封面 |
 | `GET` | `/api/library/{id}/raw/{*path}` | 读取资产原始文件（供预览与下载） |
@@ -466,12 +506,14 @@ curl "http://127.0.0.1:8787/api/assets/polyhaven/ArmChair_01/files?kind=model"
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:TEMP = "D:\sgames\assets-all\.tmp"; $env:TMP = $env:TEMP
 
-cargo test --lib        # 40 个单元测试：路径安全、日期解析、URL 文件名解析、Poly Haven 目录/下载解析、
+cargo test --lib        # 45 个单元测试：路径安全、日期解析、URL 文件名解析、Poly Haven 目录/下载解析、
                         # ambientCG 分辨率-格式-质量解析与 ZIP 下载解析、Poly Pizza 模型解析/slug、Sketchfab 搜索项解析、
                         # CGBookcase 全量 API/HTML 目录、缩略图规则、workflow 文件名；TextureCan 目录/详情/下载；ShareTextures 相对与直链优先级；
                         # Kenney 目录/详情；Smithsonian API 目录/文件清单；数据迁移导出导入、跳过/覆盖、凭证恢复与在线迁移；
-                        # 外部统一检索（分词评分、范围/类型/来源校验、query 别名、本地优先与去重）；MCP 工具清单/协议版本协商/参数校验
-cargo build --release
+                        # 外部统一检索（分词评分、范围/类型/来源校验、query 别名、本地优先与去重）；MCP 工具清单/协议版本协商/参数校验；
+                        # 本地贴图导入（PBR 通道识别、标题推断、分辨率/格式标签、上传文件名净化、端到端入库）
+cargo build --release   # 主服务（浏览器工作台）
+cargo build --release --features desktop --bin polyforge-desktop   # 桌面版（CPUI 外壳 + 内嵌 WebView2）
 ```
 
 前端模块语法检查（可选，需 Node.js 18+）：
@@ -499,7 +541,9 @@ Get-ChildItem web\assets\*.js | ForEach-Object {
   - MCP：`initialize`（请求 `2025-06-18`）返回 `protocolVersion=2025-06-18`、`serverInfo.name=polyforge`、`capabilities.tools.listChanged=false`；无 id 的 `notifications/initialized` 返回 HTTP 202 空体；`tools/list` 返回 6 个工具；`tools/call search_assets`（`query="brick wall", kind="texture", limit=3`）返回 `isError=false / total=244 / first=Brick Wall 006`；`search_library` 返回 `total=4` 首条 3D Apple 001；`list_providers` 返回 9 来源（`polyhaven cached=true / textures=877`）；`get_asset`（`polyhaven/ArmChair_01`）返回 `in_library=true / local=1`；`get_library_asset` 返回 `files=9 / exists=true`；缺少必填参数返回 `isError=true` 与中文错误；未知工具返回 JSON-RPC `-32602`；非法 JSON 返回 HTTP 400 与 `-32700`。
   - 浏览器（Chrome 无头 1440×1000 + CDP）：「外部接入」页渲染 6 个工具、6 个端点，首次进入自动检索 8 条，摘要「共 7,648 条（在线目录 7,644 · 本地库 4）」；输入 `brick wall` + 贴图筛选后摘要 244 条、首条 `Brick Wall 006`；快捷词 `chair` 与复制按钮正常，无水平溢出；截图见 `docs/screenshots/external.png`。
 - **浏览器交互（本机 Chrome 无头 1440×1000 + CDP）**：九个来源标签切换；CGBookcase 默认 4K PNG 全通道勾选；TextureCan 默认 4K ZIP 全通道；ShareTextures 贴图默认 4K PNG 全通道、模型默认 source FBX；Kenney 默认原始资源包 ZIP；Smithsonian 多格式模型默认 standard GLB（7.23 MB）并列出 glTF / OBJ / USDZ；ambientCG / Sketchfab / Poly Pizza 既有交互、设置页数据迁移与来源页九卡片、本地资产库均正常。
-- 前端 ES Module（含 discover.js、external.js）语法检查全部通过。
+- **添加本地贴图（真实 multipart HTTP + 单测）**：上传 5 张 128×128 PNG（`Brick_Wall_006_4K_Diffuse / NormalGL / Roughness / AO / Metal`）到 `POST /api/library/import-texture`，HTTP 200；自动识别 `groups=diffuse,nor_gl,rough,ao,metal`、`resolution=128x128`、`format=png`、`has_cover=true`；标题留空时自动推断为 `Brick Wall 006`（资产目录 `library/manual/textures/brick-wall-006-<suffix>/`），手动指定标题时保留中文标题；`cover` 与 `raw/<文件>` 均返回 HTTP 200；`GET /api/search?scope=library` 与 MCP `get_library_asset` 能检索到导入资产；`DELETE /api/library/{id}` 后目录与索引一并清理、`.staging` 无残留。前端 `web/assets/*.js` 语法检查 0 失败；桌面版 Web 工作台内实际点击侧边栏「本地资产库」与「添加贴图」弹窗验证交互。
+- **CPUI 桌面版（Release 实测）**：`cargo build --release --features desktop --bin polyforge-desktop` 构建成功；PE 子系统为 Windows GUI（无黑色控制台窗口）；在用户桌面会话启动 `target\release\polyforge-desktop.exe` 后，CPUI 顶栏（Logo、`CPUI 桌面版` 徽章、「网页工作台已连接」绿色徽章、后退/刷新/在浏览器打开/数据目录/网页目录按钮）与下方 WebView2 加载的完整 Web 工作台均正常渲染；WebView2 用户数据隔离到 `<home>/data/webview`，避免多实例争用默认 profile；从无关工作目录（`C:\Windows`）启动并传 `--port 8899` 时，主目录自动解析到项目根目录，内嵌服务 `/api/overview` 返回项目本地库（56 项资产），再经该端口完成一次真实贴图导入 → 封面/原始文件检查 → MCP 本地检索 → 删除清理全链路；`target\release\polyforge.exe` 主服务已重建并通过隔离主目录的导入接口验证。
+- 前端 ES Module（10 个文件，含 discover.js、external.js、library.js）语法检查全部通过。
 
 ### 验证范围说明
 - Poly Pizza 与 Sketchfab 的**真实带凭证目录 / 下载**需要各自的 API Key / Token；当前开发环境未持有真实凭证，因此这两站已验证到「公开可访问部分 + 文件清单 + 缺凭证错误与 UI 引导 + 解析与下载逻辑单元测试」，带凭证的完整下载请配置后使用，如遇字段差异请以实际返回为准。
@@ -515,5 +559,6 @@ Get-ChildItem web\assets\*.js | ForEach-Object {
 - **凭证安全**：Poly Pizza API Key 与 Sketchfab API Token 明文保存在本机 `config.json`，不会通过设置接口回显；请勿把 `config.json` 提交到公开仓库或分享给他人（已在 `.gitignore` 中忽略）。
 - **网络访问**：仅目录同步/刷新、文件清单读取、缩略图代理与下载任务会访问来源站点；已缓存目录与本地资产库可离线浏览与预览。外部检索接口默认只读缓存，仅在显式传 `refresh=true` 或指定单一来源且该来源无缓存时才访问来源站点。
 - **本地安全**：服务默认只监听 `127.0.0.1`，无鉴权，请勿直接暴露到公网；若修改 `--host` 请注意访问控制。外部只读接口（`/api/search`、`/api/assets/*`、`/api/local-assets/*`、`/api/providers`、`/api/external/manifest`、`/mcp`）开启了 `Access-Control-Allow-Origin: *` 以便浏览器端程序调用，其中 `GET /api/local-assets/{id}` 会返回本机资产绝对路径，如通过反向代理对外提供请限制访问来源并增加鉴权。
-- **临时目录**：项目脚本会把 `TEMP/TMP` 指向 `./.tmp`，避免向 C 盘写入临时文件。
+- **临时目录**：项目脚本会把 `TEMP/TMP` 指向 `./.tmp`，避免向 C 盘写入临时文件；桌面版 WebView2 用户数据写入 `<home>/data/webview`，不污染 C 盘默认应用数据目录。
+- **桌面版运行环境**：Windows 10/11 需要已安装 **WebView2 Runtime**（Windows 11 与较新的 Windows 10 通常已内置；缺失时桌面版会显示中文引导页并给出安装提示，仍可点击「在浏览器打开工作台」继续使用）。桌面版内嵌服务默认只监听 `127.0.0.1`，与其他本地实例一样无鉴权，请勿改成公网可访问的监听地址。
 - **软件许可**：PolyForge 代码采用 MIT 许可；内置 Three.js 遵循其 MIT 许可（见 `web/vendor/three/LICENSE`）。

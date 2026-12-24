@@ -12,7 +12,7 @@ export class ApiError extends Error {
  */
 export async function api(path, options = {}) {
   const init = { ...options, headers: { ...(options.headers || {}) } };
-  if (init.body !== undefined && typeof init.body !== 'string') {
+  if (init.body !== undefined && typeof init.body !== 'string' && !(init.body instanceof FormData)) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(init.body);
   }

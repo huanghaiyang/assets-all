@@ -48,6 +48,7 @@ const PAGE_HTML = `
       <p>已归档到本机的 PBR 贴图与 3D 模型。点击卡片可实时预览材质球或 glTF / GLB / OBJ 模型、查看文件详情，并直接打开所在目录。</p>
     </div>
     <div class="page-actions">
+      <button class="btn primary small" id="add-texture-btn" data-lib-action="add-texture" type="button">${icon('upload', 15)} 添加贴图</button>
       <button class="btn ghost small" id="verify-library-btn" data-lib-action="verify" type="button">${icon('shield', 15)} 校验文件</button>
       <a class="btn ghost small" id="export-library-btn" href="/api/library/export" download="polyforge-library-export.json">${icon('download', 15)} 导出清单</a>
       <button class="btn ghost small icon-btn-text" id="refresh-library-btn" data-lib-action="refresh" type="button" title="刷新本地库" aria-label="刷新本地库">${icon('refresh', 15)}</button>
@@ -131,6 +132,10 @@ export function renderLibrary(root, ctx) {
         } finally {
           action.disabled = false;
         }
+        return;
+      }
+      if (type === 'add-texture') {
+        openImportTextureModal(ctx);
         return;
       }
       if (type === 'verify') {
@@ -844,6 +849,110 @@ function confirmDeleteLocal(col, ctx) {
       updateLibraryView(ctx);
       toast(`已删除本地资产：${d.title}`, 'success');
     },
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Add local PBR textures                                              */
+/* ------------------------------------------------------------------ */
+
+function detectTextureChannel(name = '') {
+  const s = String(name).toLowerCase().replace(/\.[^.]+$/, '');
+  const token = (word) => new RegExp(`(^|[^a-z])${word}([^a-z]|$)`).test(s);
+  if (/normalgl|normal_gl|normal-gl|nor_gl|nor-gl|opengl/.test(s)) return 'nor_gl';
+  if (/normaldx|normal_dx|normal-dx|nor_dx|nor-dx|directx/.test(s) || token('dx')) return 'nor_dx';
+  if (token('arm') || token('orm')) return 'arm';
+  if (/ambientocclusion|occlusion/.test(s) || token('ao')) return 'ao';
+  if (/roughness/.test(s) || token('rough')) return 'rough';
+  if (/metalness|metallic/.test(s) || token('metal')) return 'metal';
+  if (/displacement|height/.test(s) || token('disp') || token('bump')) return 'displacement';
+  if (/basecolor|base_color|base-color|albedo|diffuse|color/.test(s) || token('col')) return 'diffuse';
+  if (/emissive|emission/.test(s)) return 'emissive';
+  if (token('opacity') || token('alpha')) return 'alpha';
+  if (/specular/.test(s) || token('spec')) return 'spec';
+  if (/normal/.test(s) || token('nrm') || token('nor')) return 'nor_gl';
+  return 'preview';
+}
+
+function openImportTextureModal(ctx) {
+  const body = document.createElement('div');
+  body.className = 'texture-import';
+  body.innerHTML = `
+    <p class="texture-import-lead">选择本地 PBR 贴图文件（可一次选中同一套贴图的漫反射、法线、粗糙度、AO、金属度、高度等通道），系统会按文件名自动识别通道、推断分辨率并生成缩略图，然后归档到本地资产库。</p>
+    <label class="texture-import-drop" for="import-texture-files">
+      <span class="texture-import-drop-icon">${icon('upload', 26)}</span>
+      <strong>点击选择贴图文件</strong>
+      <span>支持 PNG / JPG / WebP / TGA / BMP / TIF / EXR / HDR，可多选（最多 256 个）</span>
+      <input id="import-texture-files" type="file" multiple accept="image/png,image/jpeg,image/webp,.tga,.bmp,.tif,.tiff,.exr,.hdr">
+    </label>
+    <div class="texture-import-picked" id="import-texture-picked" hidden></div>
+    <label class="texture-import-title">
+      <span>贴图名称（可选）</span>
+      <input class="input" id="import-texture-title" type="text" maxlength="120" placeholder="留空则从文件名自动推断，例如 Brick_Wall_006_4K_Diffuse.png → Brick Wall 006">
+    </label>
+    <p class="texture-import-note">${icon('info', 14)} 导入只会复制文件到本地资产库，不会修改或删除原始文件。文件名包含 BaseColor / Normal / Roughness / Metalness / AO / ARM / Height 等关键词时会自动归入对应通道，供材质球预览使用。</p>`;
+
+  openModal({
+    title: '添加贴图到本地库',
+    body: body.innerHTML,
+    className: 'import-modal',
+    actions: [
+      { label: '取消', kind: 'ghost' },
+      {
+        label: '导入贴图',
+        kind: 'primary',
+        iconName: 'upload',
+        id: 'import-texture-submit',
+        onClick: async () => {
+          const input = document.getElementById('import-texture-files');
+          const files = input?.files ? Array.from(input.files) : [];
+          if (!files.length) {
+            toast('请先选择至少一个贴图文件', 'error');
+            return false;
+          }
+          const form = new FormData();
+          for (const file of files) form.append('files', file, file.name);
+          const titleInput = document.getElementById('import-texture-title');
+          if (titleInput?.value.trim()) form.append('title', titleInput.value.trim());
+          const detail = await api('/api/library/import-texture', { method: 'POST', body: form });
+          toast(`已添加贴图「${detail.title}」`, 'success');
+          await Promise.all([ctx.reloadLibrary(), ctx.refreshOverview?.(false)]);
+          updateLibraryView(ctx);
+          if (ctx.state.page === 'library') {
+            setTimeout(() => openLocalDrawer(detail.id, ctx), 80);
+          }
+          return true;
+        },
+      },
+    ],
+  });
+
+  const input = document.getElementById('import-texture-files');
+  const picked = document.getElementById('import-texture-picked');
+  if (!input || !picked) return;
+  input.addEventListener('change', () => {
+    const files = Array.from(input.files || []);
+    if (!files.length) {
+      picked.hidden = true;
+      picked.innerHTML = '';
+      return;
+    }
+    const channels = new Map();
+    for (const file of files) {
+      const ch = detectTextureChannel(file.name);
+      channels.set(ch, (channels.get(ch) || 0) + 1);
+    }
+    const pills = [...channels.entries()]
+      .map(([ch, count]) => `<span class="texture-import-pill">${esc(MAP_LABELS[ch] || ch)}${count > 1 ? ` ×${count}` : ''}</span>`)
+      .join('');
+    picked.hidden = false;
+    picked.innerHTML = `
+      <div class="texture-import-picked-head"><strong>已选择 ${files.length} 个文件</strong><span>识别到 ${channels.size} 类通道</span></div>
+      <div class="texture-import-pills">${pills}</div>
+      <ul class="texture-import-filelist">
+        ${files.slice(0, 8).map((f) => `<li><span>${esc(f.name)}</span><em>${esc(MAP_LABELS[detectTextureChannel(f.name)] || '预览图')}</em></li>`).join('')}
+        ${files.length > 8 ? `<li class="more">…以及另外 ${files.length - 8} 个文件</li>` : ''}
+      </ul>`;
   });
 }
 

@@ -4,6 +4,7 @@ pub mod config;
 pub mod db;
 pub mod downloads;
 pub mod error;
+pub mod import;
 pub mod library;
 pub mod mcp;
 pub mod migration;
